@@ -14,8 +14,10 @@ void tpm_sim_destroy(tpm_sim_ctx *ctx);
 int tpm_sim_execute(tpm_sim_ctx *ctx,
                     const uint8_t *cmd_buf, size_t cmd_len,
                     uint8_t **resp_buf, size_t *resp_len);
-
 int parse_command_header(uint8_t *cmd_buf, size_t cmd_len, command *command);
+
+TPM_RC tpm_cc_getrandom(tpm_sim_ctx *ctx, command *command, uint8_t **resp_buf, size_t *resp_len);
+int crypto_getrandom(uint16_t bytes_requested, uint8_t *out, uint16_t *out_actual);
 
 typedef uint16_t TPMI_ST_COMMAND_TAG;
 typedef uint32_t TPM_CC;
@@ -33,8 +35,8 @@ typedef struct response_header {
 #define TPM_RESPONSE_HEADER_SIZE (sizeof(TPMI_ST_COMMAND_TAG) + sizeof(uint32_t) + sizeof(TPM_RC))
 
 // From Table 23 of Part 2.
-#define TPM_ST_NO_SESSIONS (TPMI_ST_COMMAND_TAG) 0x8001
-#define TPM_ST_SESSIONS (TPMI_ST_COMMAND_TAG) 0x8002
+#define TPM_ST_NO_SESSIONS  (TPMI_ST_COMMAND_TAG) 0x8001
+#define TPM_ST_SESSIONS     (TPMI_ST_COMMAND_TAG) 0x8002
 
 // From Table 20 of Part 2.
 #define TPM_RC_SUCCESS      (TPM_RC) 0x000
@@ -42,12 +44,15 @@ typedef struct response_header {
 #define RC_VER1             (TPM_RC) 0x100
 #define TPM_RC_FAILURE      (TPM_RC) (RC_VER1 + 0x001)
 #define TPM_RC_COMMAND_SIZE (TPM_RC) (RC_VER1 + 0x042)
+#define TPM_RC_COMMAND_CODE (TPM_RC) (RC_VER1 + 0x043)
 #define RC_FMT1             (TPM_RC) (0x080)
 #define TPM_RC_INSUFFICIENT (TPM_RC) (RC_FMT1 + 0x01A)
 
 // TODO: declare the TPM_CCs  things. (MAybe another header file.)
 // From table 14 of Part 2.
-#define TPM_CC_GetRandom (TPM_CC) 0x0000017B
+#define TPM_CC_GetRandom    (TPM_CC) 0x0000017B
+
+#define TPM_PT_MAX_DIGEST 64
 
 #define SUCCESS 1
 
