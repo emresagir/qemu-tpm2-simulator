@@ -28,32 +28,44 @@ int tpm_sim_execute(tpm_sim_ctx *ctx,
                     const uint8_t *cmd_buf, size_t cmd_len,
                     uint8_t **resp_buf, size_t *resp_len) {
     command command;
-    int result;
-
-    result = parse_command_header(&cmd_buf, cmd_len, &command); // I: shouldn't `result` be a TPM_RC? a response code?
-    if (result != SUCCESS) {
+    int result = SUCCESS; // I: shouldn't `result` be a TPM_RC? a response code?
+    if (parse_command_header(&cmd_buf, cmd_len, &command) != SUCCESS) { // check if the header is parsed correctly
         printf("Problem with parsing the command header!");
+        result = TPM_RC_INSUFFICIENT;
     }
-
-    check_tag(command.tag);
-    if (result != SUCCESS) {
-        printf("Bad Command Tag!");
+    else if (check_tag(command.tag) != SUCCESS) { // check if the tag is correct
+        printf("Bad command tag!");
+        result = TPM_RC_BAD_TAG;
     }
-
-    // Check command Size
-    if (command.commandSize != cmd_len) {
+    else if (command.commandSize != cmd_len) { // check if the command size matches the actual length
         printf("Command size mismatch!");
-        // TODO: Return error.
+        result = TPM_RC_COMMAND_SIZE;
     }
 
-    // TODO: Check if commandCode is implemented.
+    // TODO: Check if commandCode is implemented and return TPM_RC_COMMAND_CODE if not.
+
+    // TODO: Check if TPM was initialized and return TPM_RC_INITIALIZE if not.
+
+    // TODO: Check auth session size and command size and return TPM_RC_SIZE if not legit.
 
     // TODO: Check the CommandCode and implement handlers for the functionalities.
 
     // TODO: Handles and Parameters.
 
+    // TODO: If every check passed, execute the command.
+    if (result == SUCCESS) {
+        /*
+        // dispatch to the command handler based on commandCode
+        switch (command.commandCode) {
+            case TPM_CC_GetRandom:
+            ...
+        }
+        */
+    }
+
     response_header header = build_response_header(&command, (TPM_RC) result);
     // build_response_body(...);
+    return result;
 }
 
 /*
@@ -91,7 +103,7 @@ int parse_command_header(uint8_t *cmd_buf, size_t cmd_len, command *command) {
     (FROM TPM2.0 Lib Part3:Commands)
 */
 int check_tag(uint16_t command_tag) {
-    if(command_tag == TPM_ST_SESSIONS || command_tag == TPM_ST_NO_SESSIONS) {
+    if (command_tag == TPM_ST_SESSIONS || command_tag == TPM_ST_NO_SESSIONS) {
         // Do what?
         return 1;
     }
@@ -116,12 +128,7 @@ response_header build_response_header(command *command, TPM_RC result) {
     }
     else {
         response_header.tag = TPM_ST_NO_SESSIONS; // When a command fails to complete for any reason, the TPM shall return a TPM_ST (UINT16) with a value of TPM_TAG_RSP_COMMAND or TPM_ST_NO_SESSIONS
-        if (result == TPM_RC_SUCCESS) {
-            response_header.response_code = TPM_RC_FAILURE; // fallback to generic code failure
-        }
-        else {
-            response_header.response_code = result;
-        }
+        response_header.response_code = result;
     }
 
     return response_header;
