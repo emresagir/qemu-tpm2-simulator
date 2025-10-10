@@ -1,0 +1,43 @@
+#ifndef TPM_DEFINITIONS_H
+#define TPM_DEFINITIONS_H
+
+#include <stdint.h>
+
+typedef uint16_t TPMI_ST_COMMAND_TAG;
+typedef uint32_t TPM_CC;
+typedef uint32_t TPM_RC;
+
+// From Table 34 and 35 of Part 2.
+typedef uint32_t TPM_HANDLE;
+
+#define TPM_RESPONSE_HEADER_SIZE (sizeof(TPMI_ST_COMMAND_TAG) + sizeof(uint32_t) + sizeof(TPM_RC))
+
+// From Table 23 of Part 2.
+#define TPM_ST_NO_SESSIONS  (TPMI_ST_COMMAND_TAG) 0x8001
+#define TPM_ST_SESSIONS     (TPMI_ST_COMMAND_TAG) 0x8002
+
+// From Table 20 of Part 2.
+#define TPM_RC_SUCCESS      (TPM_RC) 0x000
+#define TPM_RC_BAD_TAG      (TPM_RC) 0x01E
+#define RC_VER1             (TPM_RC) 0x100
+#define TPM_RC_FAILURE      (TPM_RC) (RC_VER1 + 0x001)
+#define TPM_RC_COMMAND_SIZE (TPM_RC) (RC_VER1 + 0x042)
+#define TPM_RC_COMMAND_CODE (TPM_RC) (RC_VER1 + 0x043)
+#define RC_FMT1             (TPM_RC) (0x080)
+#define TPM_RC_INSUFFICIENT (TPM_RC) (RC_FMT1 + 0x01A)
+
+// TODO: declare the TPM_CCs  things. (MAybe another header file.)
+// From table 14 of Part 2.
+#define TPM_CC_GetRandom    (TPM_CC) 0x0000017B
+
+#define TPM_PT_MAX_DIGEST 64
+
+#define SUCCESS 1
+
+// From Section 16.3 of Part 1.
+#define TPM_HANDLE_MAX 7 //But currently there is no command uses more than three.
+
+// From Table 14 of Part 1.
+#define TPM_HEADER_SIZE 10
+
+#endif /* TPM_DEFINITIONS_H */
