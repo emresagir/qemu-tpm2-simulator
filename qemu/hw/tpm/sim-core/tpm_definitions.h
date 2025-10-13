@@ -26,9 +26,24 @@ typedef uint32_t TPM_HANDLE;
 #define RC_FMT1             (TPM_RC) (0x080)
 #define TPM_RC_INSUFFICIENT (TPM_RC) (RC_FMT1 + 0x01A)
 
-// TODO: declare the TPM_CCs  things. (MAybe another header file.)
+#define TPM_NUMBER_OF_CC    130
+
+// TODO: declare the rest of TPM_CCs
 // From table 14 of Part 2.
-#define TPM_CC_GetRandom    (TPM_CC) 0x0000017B
+#define TPM_CC_FIRST            (TPM_CC) 0x0000011F
+#define TPM_CC_CreatePrimary    (TPM_CC) 0x00000131
+#define TPM_CC_SelfTest         (TPM_CC) 0x00000143
+#define TPM_CC_Startup          (TPM_CC) 0x00000144
+#define TPM_CC_Shutdown         (TPM_CC) 0x00000145
+#define TPM_CC_Create           (TPM_CC) 0x00000153
+#define TPM_CC_HMAC             (TPM_CC) 0x00000155
+#define TPM_CC_Load             (TPM_CC) 0x00000157
+#define TPM_CC_FlushContext     (TPM_CC) 0x00000165
+#define TPM_CC_GetCapability    (TPM_CC) 0x0000017A
+#define TPM_CC_GetRandom        (TPM_CC) 0x0000017B
+#define TPM_CC_Hash             (TPM_CC) 0x0000017D
+#define TPM_CC_EncryptDecrypt2  (TPM_CC) 0x00000193
+#define TPM_CC_LAST             (TPM_CC) 0x0000019F
 
 #define TPM_PT_MAX_DIGEST 64
 

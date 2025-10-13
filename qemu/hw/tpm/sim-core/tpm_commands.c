@@ -5,16 +5,24 @@
 #include <openssl/rand.h>
 #include <openssl/crypto.h>
 
+/* Table indexed by command code - TPM_CC_FIRST. Stores command descriptions, including number of handles, type of inputs, type of outputs, etc. */
+command_descriptor command_descriptors[TPM_NUMBER_OF_CC] = {
+    [TPM_CC_GetRandom - TPM_CC_FIRST] = {0}, // TPM_CC_GetRandom has no handles
+};
+
 // TODO: return more specific error codes
 /* I: we can also implement a more generic tpm_cc function that correctly unmarshals the input parameters (as well as marshals the response parameters) based on the command code. We can use a table indexed by command code for that. The pattern can be used to call the correct handler function (crypto_getrandom in this case) in a generic way. But we can do that later when refactoring everything. */
 TPM_RC tpm_cc_getrandom(command *command, uint8_t **resp_buf, size_t *resp_len) {
-    if (command->cmdDataSize < 2) { // input should be a uint16_t indicating the requested number of bytes
+    if (command->commandSize < 2) { // input should be a uint16_t indicating the requested number of bytes
         return TPM_RC_FAILURE;
     }
 
     // unmarshal the requested number of bytes
-    uint16_t bytes_requested = (uint16_t) command->cmdData[0] << 8
-                            | (uint16_t) command->cmdData[1];
+    uint8_t *cmd_data = command->commandData;
+    cmd_data += TPM_HEADER_SIZE;
+    cmd_data += command->handleNum*4;
+    uint16_t bytes_requested = (uint16_t) cmd_data[0] << 8
+                            | (uint16_t) cmd_data[1];
 
     size_t response_size = TPM_RESPONSE_HEADER_SIZE + 2 + TPM_PT_MAX_DIGEST; // header + size(2) + random bytes(max)
     uint8_t *response_buffer = (uint8_t*) malloc(response_size);
@@ -27,7 +35,7 @@ TPM_RC tpm_cc_getrandom(command *command, uint8_t **resp_buf, size_t *resp_len) 
     // generate random bytes and fill the response buffer
     uint16_t bytes_generated = 0;
     if (crypto_getrandom(bytes_requested, response_buffer + 2, &bytes_generated) != 0) {
-        free(response_buffer);
+        free(response_buffer - TPM_RESPONSE_HEADER_SIZE);
         return TPM_RC_FAILURE;
     }
 
@@ -35,7 +43,7 @@ TPM_RC tpm_cc_getrandom(command *command, uint8_t **resp_buf, size_t *resp_len) 
     response_buffer[0] = (bytes_generated >> 8) & 0xFF;
     response_buffer[1] = bytes_generated & 0xFF;
 
-    *resp_buf = response_buffer;
+    *resp_buf = response_buffer - TPM_RESPONSE_HEADER_SIZE;
     *resp_len = TPM_RESPONSE_HEADER_SIZE + 2 + bytes_generated;
 
     return TPM_RC_SUCCESS;

@@ -33,8 +33,9 @@ int tpm_sim_execute(tpm_sim_ctx *ctx,
                     const uint8_t *cmd_buf, size_t cmd_len,
                     uint8_t **resp_buf, size_t *resp_len) {
     command command;
+    command.commandData = cmd_buf;
     int result = SUCCESS; // I: shouldn't `result` be a TPM_RC? a response code?
-    if (parse_command_header(&cmd_buf, cmd_len, &command) != SUCCESS) { // check if the header is parsed correctly
+    if (parse_command_header(cmd_buf, cmd_len, &command) != SUCCESS) { // check if the header was parsed correctly
         printf("Problem with parsing the command header!");
         result = TPM_RC_INSUFFICIENT;
     }
@@ -46,6 +47,12 @@ int tpm_sim_execute(tpm_sim_ctx *ctx,
         printf("Command size mismatch!");
         result = TPM_RC_COMMAND_SIZE;
     }
+    else if (parse_command_handles(cmd_buf, cmd_len, &command) != SUCCESS) { // check if handles were parsed correctly
+        printf("Problem with parsing the command handles!");
+        result = TPM_RC_INSUFFICIENT;
+    }
+
+    // TODO: Parse sessions
 
     // TODO: Check if TPM was initialized and return TPM_RC_INITIALIZE if not.
 
@@ -53,9 +60,7 @@ int tpm_sim_execute(tpm_sim_ctx *ctx,
 
     // TODO: Check the CommandCode and implement handlers for the functionalities.
 
-    // TODO: Handles and Parameters.
-
-    // TODO: If every check passed, execute the command.
+    // if every check passed, execute the command.
     if (result == SUCCESS) {
         // dispatch to the command handler based on commandCode
         switch (command.commandCode) {
@@ -101,6 +106,31 @@ int parse_command_header(uint8_t *cmd_buf, size_t cmd_len, command *command) {
                         | (uint32_t) cmd_buf[7] << 16
                         | (uint32_t) cmd_buf[8] << 8
                         | (uint32_t) cmd_buf[9];
+
+    return 1;
+}
+
+// I: for now, we assume that commands have a fixed number of handles. This is not true for all commands (as some have optional handles), but it should be true for the commands we want to simulate.
+int parse_command_handles(uint8_t *cmd_buf, size_t cmd_len, command *command) {
+    command_descriptor cmd_desc = command_descriptors[command->commandCode - TPM_CC_FIRST];
+    if (cmd_desc.handle_num == 0) { // no handles to parse
+        command->handleNum = 0;
+        return 1;
+    }
+
+    if (cmd_desc.handle_num > TPM_HANDLE_MAX) {
+        return -1; // there's something wrong with the descriptor
+    }
+
+    size_t idx = TPM_HEADER_SIZE;
+    for (command->handleNum = 0; command->handleNum < cmd_desc.handle_num; command->handleNum++) {
+        TPM_HANDLE handle = (uint32_t) cmd_buf[idx] << 24
+                          | (uint32_t) cmd_buf[idx + 1] << 16
+                          | (uint32_t) cmd_buf[idx + 2] << 8
+                          | (uint32_t) cmd_buf[idx + 3];
+        command->handles[command->handleNum] = handle;
+        idx += 4;
+    }
 
     return 1;
 }

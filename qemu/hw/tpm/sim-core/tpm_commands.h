@@ -9,14 +9,21 @@ typedef struct command {
     TPMI_ST_COMMAND_TAG tag;
     uint32_t commandSize;
     TPM_CC  commandCode;
+    uint8_t* commandData;
 
+    uint32_t handleNum;;
     TPM_HANDLE handles[TPM_HANDLE_MAX];
     // E: There is this one on the libtpm which I dont see it in the document
     // UINT32     sessionNum;               // the number of sessions found
-
-    uint32_t cmdDataSize;
-    uint8_t* cmdData;
 } command;
+
+typedef struct command_descriptor {
+    uint8_t handle_num;
+    // uint8_t in_param_num;
+    // uint8_t out_param_num;
+} command_descriptor;
+
+extern command_descriptor command_descriptors[TPM_NUMBER_OF_CC];
 
 // TPM2_* command handlers
 TPM_RC tpm_cc_getrandom(command *command, uint8_t **resp_buf, size_t *resp_len);
