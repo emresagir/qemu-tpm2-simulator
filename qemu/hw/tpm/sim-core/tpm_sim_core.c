@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <string.h>
 
 /*
 5.2 Command Header Validation
@@ -52,11 +53,9 @@ int tpm_sim_execute(tpm_sim_ctx *ctx,
         result = TPM_RC_INSUFFICIENT;
     }
 
-    // TODO: Parse sessions
+    // TODO: Parse sessions; check auth session size and command size and return TPM_RC_SIZE if not legit.
 
     // TODO: Check if TPM was initialized and return TPM_RC_INITIALIZE if not.
-
-    // TODO: Check auth session size and command size and return TPM_RC_SIZE if not legit.
 
     // TODO: Check the CommandCode and implement handlers for the functionalities.
 
@@ -75,7 +74,8 @@ int tpm_sim_execute(tpm_sim_ctx *ctx,
     }
 
     response_header header = build_response_header(&command, (TPM_RC) result);
-    // build_response_body(...);
+    memcpy(*resp_buf, &header, sizeof(response_header)); // write response header
+
     return result;
 }
 
