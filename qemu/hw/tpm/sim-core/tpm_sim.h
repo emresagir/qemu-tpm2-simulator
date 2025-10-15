@@ -7,7 +7,7 @@
 #include <stdlib.h>
 
 typedef struct tpm_sim_ctx {
-
+        char *storage_dir;
 } tpm_sim_ctx;
 
 typedef struct response_header {

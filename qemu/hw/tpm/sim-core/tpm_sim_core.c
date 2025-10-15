@@ -33,6 +33,7 @@ TODO: 5.3-5.7 all needs to be analyzed and implemented if needed.
 int tpm_sim_execute(tpm_sim_ctx *ctx,
                     const uint8_t *cmd_buf, size_t cmd_len,
                     uint8_t **resp_buf, size_t *resp_len) {
+    printf("Debug, execute beginning\n");
     command command;
     command.commandData = cmd_buf;
     int result = SUCCESS; // I: shouldn't `result` be a TPM_RC? a response code?
@@ -72,9 +73,10 @@ int tpm_sim_execute(tpm_sim_ctx *ctx,
                 break;
         }
     }
-
     response_header header = build_response_header(&command, (TPM_RC) result);
-    memcpy(*resp_buf, &header, sizeof(response_header)); // write response header
+    if(result = !TPM_RC_COMMAND_CODE){
+        memcpy(*resp_buf, &header, sizeof(response_header)); // write response header //This line giving seg fault
+    }
 
     return result;
 }
@@ -181,3 +183,30 @@ size_t build_response_body(command *command, TPM_RC result, uint8_t **response_b
 
 }
 */
+
+//allocating memory for storing context(state), keys, storage dir etc. 
+//being called by tpm_inproc backend. (backend/tpm/tpm_inproc)
+tpm_sim_ctx *tpm_sim_create(const char *storage_dir)
+{
+    tpm_sim_ctx *ctx = calloc(1, sizeof(*ctx));
+    if (!ctx) return NULL;
+    if (storage_dir) {
+        ctx->storage_dir = strdup(storage_dir); 
+        if (!ctx->storage_dir) {
+            free(ctx);
+            return NULL;
+        }
+    } else {
+        ctx->storage_dir = NULL;
+    }
+
+    return ctx;
+}
+
+void tpm_sim_destroy(tpm_sim_ctx *ctx)
+{
+    if (!ctx) return;
+    if (ctx->storage_dir) free(ctx->storage_dir);
+    /* wipe/zero any sensitive data when you later add it */
+    free(ctx);
+}
