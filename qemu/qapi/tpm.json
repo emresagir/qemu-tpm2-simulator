@@ -48,9 +48,10 @@
 #
 # @emulator: Software Emulator TPM type (since 2.11)
 #
+# @inproc: InProcess tpm library
 # Since: 1.5
 ##
-{ 'enum': 'TpmType', 'data': [ 'passthrough', 'emulator' ],
+{ 'enum': 'TpmType', 'data': [ 'passthrough', 'emulator', 'inproc' ],
   'if': 'CONFIG_TPM' }
 
 ##
@@ -65,7 +66,7 @@
 # .. qmp-example::
 #
 #     -> { "execute": "query-tpm-types" }
-#     <- { "return": [ "passthrough", "emulator" ] }
+#     <- { "return": [ "passthrough", "emulator", "inproc" ] }
 ##
 { 'command': 'query-tpm-types', 'returns': ['TpmType'],
   'if': 'CONFIG_TPM' }
@@ -100,6 +101,16 @@
   'if': 'CONFIG_TPM' }
 
 ##
+# @TPMInprocOptions:
+#
+# Information about the TPM Inproc type
+#
+# @path: string describing the path used for accessing the TPM device
+##
+{ 'struct': 'TPMInprocOptions', 'data': { '*path' : 'str' },
+  'if': 'CONFIG_TPM' }
+
+##
 # @TPMPassthroughOptionsWrapper:
 #
 # @data: Information about the TPM passthrough type
@@ -122,6 +133,18 @@
   'if': 'CONFIG_TPM' }
 
 ##
+# @TPMInprocOptionsWrapper:
+#
+# @data: Information about the TPM passthrough type
+#
+# Since: 1.5
+##
+{ 'struct': 'TPMInprocOptionsWrapper',
+  'data': { 'data': 'TPMInprocOptions' },
+  'if': 'CONFIG_TPM' }
+
+
+##
 # @TpmTypeOptions:
 #
 # A union referencing different TPM backend types' configuration
@@ -139,7 +162,8 @@
   'base': { 'type': 'TpmType' },
   'discriminator': 'type',
   'data': { 'passthrough' : 'TPMPassthroughOptionsWrapper',
-            'emulator': 'TPMEmulatorOptionsWrapper' },
+            'emulator': 'TPMEmulatorOptionsWrapper',
+            'inproc' : 'TPMInprocOptionsWrapper' },
   'if': 'CONFIG_TPM' }
 
 ##
