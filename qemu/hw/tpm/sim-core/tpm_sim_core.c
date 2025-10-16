@@ -73,7 +73,8 @@ TPM_RC tpm_sim_execute(tpm_sim_ctx *ctx,
         }
     }
 
-    response_header header = build_response_header(&command, (TPM_RC) result);
+    response_header header;
+    result = build_response_header(&command, &header, result);
     memcpy(*resp_buf, &header, sizeof(response_header)); // write response header
 
     return result;
@@ -145,35 +146,23 @@ TPM_RC check_tag(uint16_t command_tag) {
     }
 }
 
-response_header build_response_header(command *command, TPM_RC result) {
+TPM_RC build_response_header(command *command, response_header *header, TPM_RC rc_input) {
     /* All info from Section 6.6 of Part 2
     Response = Tag + ResponseSize + ResponseCode */
-    response_header response_header;
-    response_header.response_size = TPM_RESPONSE_HEADER_SIZE; // Tag(2) + ResponseSize(4) + ResponseCode(4) = 10 bytes
+    header->response_size = TPM_RESPONSE_HEADER_SIZE; // Tag(2) + ResponseSize(4) + ResponseCode(4) = 10 bytes
 
-    if (result == TPM_RC_SUCCESS) {
-        response_header.tag = command->tag;
+    if (rc_input == TPM_RC_SUCCESS) {
+        header->tag = command->tag;
         /* TODO: implement the rest of the response size calculation based on handles, parameters, and sessions
         response_header.response_size += command->handle_num*sizeof(TPM_HANDLE);
         response_header.response_size += command->parameter_size;
         response_header.response_size += (command->tag == TPM_ST_SESSIONS) ? command->auth_size + sizeof(uint32_t) : 0; */
-        response_header.response_code = TPM_RC_SUCCESS; // When a command succeeds, the TPM shall return TPM_RC_SUCCESS (0 0016) and will update any authorization-session nonce associated with the command.
+        header->response_code = TPM_RC_SUCCESS; // When a command succeeds, the TPM shall return TPM_RC_SUCCESS (0 0016) and will update any authorization-session nonce associated with the command.
     }
     else {
-        response_header.tag = TPM_ST_NO_SESSIONS; // When a command fails to complete for any reason, the TPM shall return a TPM_ST (UINT16) with a value of TPM_TAG_RSP_COMMAND or TPM_ST_NO_SESSIONS
-        response_header.response_code = result;
+        header->tag = TPM_ST_NO_SESSIONS; // When a command fails to complete for any reason, the TPM shall return a TPM_ST (UINT16) with a value of TPM_TAG_RSP_COMMAND or TPM_ST_NO_SESSIONS
+        header->response_code = rc_input;
     }
 
-    return response_header;
+    return TPM_RC_SUCCESS; // for now, always succeeds
 }
-
-/*
-size_t build_response_body(command *command, TPM_RC result, uint8_t **response_buffer) {
-    if (result != TPM_RC_SUCCESS) {
-        // no body for error responses
-        return 0;
-    }
-
-
-}
-*/
