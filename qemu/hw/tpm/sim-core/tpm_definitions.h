@@ -26,6 +26,7 @@ typedef uint32_t TPM_HANDLE;
 #define TPM_RC_NO_RESULT    (TPM_RC) (RC_VER1 + 0x054)
 #define RC_FMT1             (TPM_RC) (0x080)
 #define TPM_RC_KEY_SIZE     (TPM_RC) (RC_FMT1 + 0x007)
+#define TPM_RC_SIZE         (TPM_RC) (RC_FMT1 + 0x015)
 #define TPM_RC_INSUFFICIENT (TPM_RC) (RC_FMT1 + 0x01A)
 
 #define TPM_NUMBER_OF_CC    130
@@ -48,8 +49,6 @@ typedef uint32_t TPM_HANDLE;
 #define TPM_CC_LAST             (TPM_CC) 0x0000019F
 
 #define TPM_PT_MAX_DIGEST 512
-
-#define SUCCESS 1
 
 // From Section 16.3 of Part 1.
 #define TPM_HANDLE_MAX 7 //But currently there is no command uses more than three.

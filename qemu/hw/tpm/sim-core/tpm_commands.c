@@ -35,7 +35,7 @@ TPM_RC tpm_cc_getrandom(command *command, uint8_t **resp_buf, size_t *resp_len) 
 
     // generate random bytes and fill the response buffer
     uint16_t bytes_generated = 0;
-    if (crypto_get_random_bytes(bytes_requested, response_buffer + 2, &bytes_generated) != SUCCESS) {
+    if (crypto_get_random_bytes(bytes_requested, response_buffer + 2, &bytes_generated) != TPM_RC_SUCCESS) {
         free(response_buffer - TPM_RESPONSE_HEADER_SIZE);
         return TPM_RC_FAILURE;
     }
@@ -55,14 +55,14 @@ static void secure_zero(void *p, size_t n) {
 }
 
 // using OpenSSL's RAND_bytes to generate random bytes. Should be cryptographically secure, however I don't expect it to fulfill all technical TPM requirements. This simulator must be now linked with OpenSSL during compilation.
-int crypto_get_random_bytes(uint16_t bytes_requested, uint8_t *out, uint16_t *bytes_generated) {
+TPM_RC crypto_get_random_bytes(uint16_t bytes_requested, uint8_t *out, uint16_t *bytes_generated) {
     if (!out || !bytes_generated) {
-        return -1;
+        return TPM_RC_FAILURE;
     }
 
     if (bytes_requested == 0) {
         *bytes_generated = 0;
-        return SUCCESS;
+        return TPM_RC_SUCCESS;
     }
 
     uint16_t num_bytes = bytes_requested;
@@ -73,18 +73,18 @@ int crypto_get_random_bytes(uint16_t bytes_requested, uint8_t *out, uint16_t *by
     if (RAND_bytes(out, (int) num_bytes) != 1) {
         secure_zero(out, num_bytes);
         *bytes_generated = 0;
-        return -1;
+        return TPM_RC_FAILURE;
     }
 
     *bytes_generated = num_bytes;
-    return SUCCESS;
+    return TPM_RC_SUCCESS;
 }
 
 uint16_t bits_to_bytes(uint16_t bits) {
     return (bits + 7) >> 3;
 }
 
-int crypto_create_symmetric_object(OBJECT *object) {
+TPM_RC crypto_create_symmetric_object(OBJECT *object) {
     TPMT_PUBLIC *public_area = &object->public_area;
     TPMT_SENSITIVE *sensitive = &object->sensitive;
     TPM_RC result = TPM_RC_SUCCESS;
@@ -106,7 +106,11 @@ int crypto_create_symmetric_object(OBJECT *object) {
     // TODO: handle auth_value
     sensitive->auth_value.size = 0; // not used for now
 
-    crypto_get_random_bytes(SHA256_DIGEST_SIZE, sensitive->seed_value.buffer, &sensitive->seed_value.size); // generate a random seed value (using SHA256 size for now)
+    result = crypto_get_random_bytes(SHA256_DIGEST_SIZE, sensitive->seed_value.buffer, &sensitive->seed_value.size); // generate a random seed value (using SHA256 size for now)
+    if (result != TPM_RC_SUCCESS) {
+        return result;
+    }
+
 
     if (public_area->type == TPM_ALG_SYMCIPHER || public_area->type == TPM_ALG_KEYEDHASH) {
         crypto_compute_symmetric_unique(public_area, sensitive, &public_area->unique);
@@ -115,7 +119,7 @@ int crypto_create_symmetric_object(OBJECT *object) {
     return result;
 }
 
-int crypto_generate_symmetric_key(TPMT_PUBLIC *public_area, TPMT_SENSITIVE *sensitive) {
+TPM_RC crypto_generate_symmetric_key(TPMT_PUBLIC *public_area, TPMT_SENSITIVE *sensitive) {
     uint16_t key_bits = public_area->parameters.key_bits;
     TPM_RC result;
 
@@ -125,32 +129,33 @@ int crypto_generate_symmetric_key(TPMT_PUBLIC *public_area, TPMT_SENSITIVE *sens
 
     // TODO: check if a new key should be created or just imported (TPMS_SENSITIVE_CREATE)
     result = crypto_get_random_bytes(bits_to_bytes(key_bits), sensitive->sensitive.buffer, &sensitive->sensitive.size);
-    if (result != SUCCESS) {
+    if (result != TPM_RC_SUCCESS) {
         result = TPM_RC_FAILURE;
     }
     else if (sensitive->sensitive.size == 0) {
         result = TPM_RC_NO_RESULT;
     }
     else {
-        result = SUCCESS;
+        result = TPM_RC_SUCCESS;
     }
 
     return result;
 }
 
-int crypto_compute_symmetric_unique(TPMT_PUBLIC *public_area, TPMT_SENSITIVE *sensitive, TPMU_PUBLIC_ID *unique) {
+TPM_RC crypto_compute_symmetric_unique(TPMT_PUBLIC *public_area, TPMT_SENSITIVE *sensitive, TPMU_PUBLIC_ID *unique) {
+    TPM_RC result;
     switch (public_area->name_algo) {
         case TPM_ALG_SHA256:
-            crypto_compute_symmetric_unique_sha256(sensitive, unique->buffer, &unique->size);
+            result = crypto_compute_symmetric_unique_sha256(sensitive, unique->buffer, &unique->size);
             break;
         default:
-            return 1;
+            result = TPM_RC_FAILURE;
     }
 
-    return SUCCESS;
+    return result;
 }
 
-int crypto_compute_symmetric_unique_sha256(TPMT_SENSITIVE *sensitive, uint8_t *output, uint16_t *output_size) {
+TPM_RC crypto_compute_symmetric_unique_sha256(TPMT_SENSITIVE *sensitive, uint8_t *output, uint16_t *output_size) {
     SHA256_CTX sha256;
 
     if(!sensitive || !output || !output_size) {
@@ -164,5 +169,5 @@ int crypto_compute_symmetric_unique_sha256(TPMT_SENSITIVE *sensitive, uint8_t *o
     SHA256_Final(output, &sha256);
     *output_size = SHA256_DIGEST_SIZE;
 
-    return SUCCESS;
+    return TPM_RC_SUCCESS;
 }
