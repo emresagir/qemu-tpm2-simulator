@@ -29,6 +29,10 @@ extern command_descriptor command_descriptors[TPM_NUMBER_OF_CC];
 TPM_RC tpm_cc_getrandom(command *command, uint8_t **resp_buf, size_t *resp_len);
 
 // TPM2_* backend functions; TODO: maybe move to another file
-int crypto_getrandom(uint16_t bytes_requested, uint8_t *out, uint16_t *out_actual);
+int crypto_get_random_bytes(uint16_t bytes_requested, uint8_t *out, uint16_t *out_actual);
+int crypto_create_symmetric_object(OBJECT *object);
+int crypto_generate_symmetric_key(TPMT_PUBLIC *public_area, TPMT_SENSITIVE *sensitive);
+int crypto_compute_symmetric_unique(TPMT_PUBLIC *public_area, TPMT_SENSITIVE *sensitive, TPMU_PUBLIC_ID *unique);
+int crypto_compute_symmetric_unique_sha256(TPMT_SENSITIVE *sensitive, uint8_t *output, uint16_t *output_size);
 
 #endif /* TPM_COMMANDS_H */
