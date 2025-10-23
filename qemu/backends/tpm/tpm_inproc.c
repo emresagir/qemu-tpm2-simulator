@@ -100,7 +100,7 @@ static void tpm_inproc_handle_request(TPMBackend *tb, TPMBackendCmd *cmd, Error 
     r = tpm_sim_execute(s->sim, cmd->in, cmd->in_len, &resp, &resp_len);
     printf("Debug, execute returned\n");
 
-    if (r != SUCCESS || resp == NULL) { // r check might need to be changed to TPM_RC_SUCCESS
+    if (r != TPM_RC_SUCCESS || resp == NULL) { // r check might need to be changed to TPM_RC_SUCCESS
         error_setg(errp, "tpm_inproc: tpm_sim_execute failed (rc=%d)", r);
         tpm_util_write_fatal_error_response(cmd->out, cmd->out_len);
         return;

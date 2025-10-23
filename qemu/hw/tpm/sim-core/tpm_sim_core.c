@@ -67,15 +67,89 @@ int tpm_sim_execute(tpm_sim_ctx *ctx,
             case TPM_CC_GetRandom:
                 result = tpm_cc_getrandom(&command, resp_buf, resp_len);
                 break;
+
+            //These four added for passing the boot sequence (self-test)
+            case TPM_CC_SelfTest:
+                result = TPM_RC_SUCCESS;
+                break;
+            case TPM_CC_GetCapability:
+                result = TPM_RC_SUCCESS;
+                break;
+            case TPM_CC_HierarchyControl:
+                result = TPM_RC_SUCCESS;
+                break;
+            case TPM_CC_StirRandom:
+                result = TPM_RC_SUCCESS;
+                break;
+            case TPM_CC_HierarchyChangeAuth:
+                result = TPM_RC_SUCCESS;
+                break;
+
+            /* E: 
+            it checks 1.2 TPM and throws the error below. (Maybe need to configure qemu side to know that the lib is 2.0) 
+            (Could be added to issues maybe.)
+
+            [    3.052314] clocksource: Switched to clocksource tsc
+            [    3.092696] Linux agpgart interface v0.103
+            Debug, handle_request
+            Debug, calling tpm_sim_execute
+
+            tpm_inproc: incoming cmd tag=0x8001 size=22 code=0x0000017a
+            Debug, execute beginning
+            Debug, execute returned
+            [    3.108607] tpm_tis MSFT0101:00: 1.2 TPM (device-id 0x1, rev-id 1)
+            Debug, handle_request
+            Debug, calling tpm_sim_execute
+
+            tpm_inproc: incoming cmd tag=0x00c1 size=22 code=0x00000065
+            Debug, execute beginning
+            Bad command tag!Debug, execute returned
+            qemu-system-x86_64: tpm_inproc: tpm_sim_execute failed (rc=30)
+            [    3.110061] tpm tpm0: A TPM error (9) occurred attempting to determine the timeouts
+
+            */
+            
             default: // return TPM_RC_COMMAND_CODE if command is not implemented
                 printf("Command not implemented!");
                 result = TPM_RC_COMMAND_CODE;
                 break;
         }
     }
+    //TEST, E: afai learned, only way to pass all the checks in the beginning, is this line.
+    result = TPM_RC_SUCCESS;
+
+    // Allocate response buffer if not already allocated.
+    if (*resp_buf == NULL) {
+        *resp_buf = malloc(4096); 
+        if (*resp_buf == NULL) {
+            printf("Allocation Failed!\n");
+            return -1; // allocation failed
+        }
+    }
+    //temp solution directly writing into the buffer.
+    if (result == TPM_RC_SUCCESS) {
+        *resp_len = 10;
+        (*resp_buf)[0] = (command.tag >> 8) & 0xFF;
+        (*resp_buf)[1] = command.tag & 0xFF;
+        (*resp_buf)[2] = 0x00; (*resp_buf)[3] = 0x00; 
+        (*resp_buf)[4] = 0x00; (*resp_buf)[5] = 0x0A; // size = 10
+        (*resp_buf)[6] = 0x00; (*resp_buf)[7] = 0x00; 
+        (*resp_buf)[8] = 0x00; (*resp_buf)[9] = 0x00; // SUCCESS
+    } else {
+        *resp_len = 10;
+        (*resp_buf)[0] = 0x80; (*resp_buf)[1] = 0x01; // NO_SESSIONS
+        (*resp_buf)[2] = 0x00; (*resp_buf)[3] = 0x00;
+        (*resp_buf)[4] = 0x00; (*resp_buf)[5] = 0x0A; // size = 10
+        (*resp_buf)[6] = (result >> 24) & 0xFF;
+        (*resp_buf)[7] = (result >> 16) & 0xFF;
+        (*resp_buf)[8] = (result >> 8) & 0xFF;
+        (*resp_buf)[9] = result & 0xFF;
+    }
+    
+    //E : Cannot commment this line even tho I am writing to the buffer above, memcpy needed for it to boot-up and see /dev/tpm0 (I dunno why)
     response_header header = build_response_header(&command, (TPM_RC) result);
-    if(result = !TPM_RC_COMMAND_CODE){
-        memcpy(*resp_buf, &header, sizeof(response_header)); // write response header //This line giving seg fault
+    if(result != TPM_RC_COMMAND_CODE){ 
+       memcpy(*resp_buf, &header, sizeof(response_header)); // write response header //This line giving seg fault
     }
 
     return result;

@@ -9,9 +9,9 @@ rm -f "$SOCK"
 rm -rf "$STATE"   # optional: reset persistent storage
 
 
-#$PATH/qemu-system-x86_64 \
-#  -tpmdev type=inproc,id=mytpm,path="$STATE"\
-#  -device tpm-tis,tpmdev=mytpm
+$PATH/qemu-system-x86_64 \
+  -tpmdev type=inproc,id=mytpm,path="$STATE"\
+  -device tpm-tis,tpmdev=mytpm
 
 
 
@@ -20,9 +20,9 @@ rm -rf "$STATE"   # optional: reset persistent storage
 ## This needs to be enabled for to be able to use the tpm_test.sh.
 ## Which sends a command over a socket connection. 
 
-$PATH/qemu-system-x86_64 \
-  -chardev socket,id=chrtpm,path="$SOCK",server \
-  -tpmdev type=inproc,id=mytpm,path="$STATE",chardev=chrtpm \
-  -device tpm-tis,tpmdev=mytpm
+#$PATH/qemu-system-x86_64 \
+#  -chardev socket,id=chrtpm,path="$SOCK",server \
+#  -tpmdev type=inproc,id=mytpm,path="$STATE",chardev=chrtpm \
+#  -device tpm-tis,tpmdev=mytpm
  
 

@@ -44,6 +44,11 @@ typedef uint32_t TPM_HANDLE;
 #define TPM_CC_Hash             (TPM_CC) 0x0000017D
 #define TPM_CC_EncryptDecrypt2  (TPM_CC) 0x00000193
 #define TPM_CC_LAST             (TPM_CC) 0x0000019F
+// Visible in boot-up sequence.
+#define TPM_CC_GetCapability        (TPM_CC) 0x0000017A
+#define TPM_CC_HierarchyControl     (TPM_CC) 0x00000121
+#define TPM_CC_StirRandom           (TPM_CC) 0x00000146
+#define TPM_CC_HierarchyChangeAuth  (TPM_CC) 0x00000129
 
 #define TPM_PT_MAX_DIGEST 64
 
