@@ -85,6 +85,13 @@ int crypto_getrandom(uint16_t bytes_requested, uint8_t *out, uint16_t *bytes_gen
  */
 // Response structure : 
 // moreData (0 = no more data) | 4 byte capability | 4 byte count (N=1 for now) | 4 byte property/ID | 4 byte value 
+// Capability and property requests during boot up:
+/*
+    6, 129 (DONE)
+    2, 11F  
+    (TPM_CAP_COMMANDS), (TPM_CC_FIRST) (need to return implemented command list)
+    5, 0
+*/
 TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_len)
 {
     size_t param_offset = TPM_HEADER_SIZE + (size_t)command->handleNum * 4;
@@ -99,74 +106,189 @@ TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_l
     printf("DBG: GetCapability(cap=0x%08X prop=0x%08X count=%u)\n",
     capability, property, propCount);
 
-    // Properties will be used by capabilities.
-    static const struct tagged_prop fixed_props[] = {
-        { TPM_PT_FAMILY_INDICATOR,      0x322E3000 }, /* "2.0\0" */
-        { TPM_PT_LEVEL,                 0x00000000 },
-        { TPM_PT_REVISION,              0x00000000 },
-        { TPM_PT_DAY_OF_YEAR,           0x0000013F },
-        { TPM_PT_YEAR,                  0x000007DA },
-        { TPM_PT_MANUFACTURER,          0x454D5245 }, /* 'EMRE' */
-        { TPM_PT_VENDOR_STRING_1,       0x454D5245 }, /* 'EMRE' */
-        { TPM_PT_VENDOR_STRING_2,       0x00000000 },
-        { TPM_PT_VENDOR_STRING_3,       0x00000000 },
-        { TPM_PT_VENDOR_STRING_4,       0x00000000 },
-        { TPM_PT_VENDOR_TPM_TYPE,       0x00000000 },
-        { TPM_PT_FIRMWARE_VERSION_1,    0x00010000 },
-        { TPM_PT_FIRMWARE_VERSION_2,    0x00000001 },
-        { TPM_PT_TOTAL_COMMANDS,        0x00000001 }, /* TPM_PT_TOTAL_COMMANDS */
-    };
-    const size_t NUM_FIXED = sizeof(fixed_props) / sizeof(fixed_props[0]);
+    if(capability == TPM_CAP_TPM_PROPERTIES) 
+    // TODO 05/12/2025 : NEED TO FIX THIS ONE, when try to run random number, 
+    //it says no digest but this loser asks the property 0x0..0100 which is the beginning 
+    // So need to send every property I guess. 
+    {
+        // Properties will be used by capabilities.
+        static const struct tagged_prop fixed_props[] = {
+            { TPM_PT_FAMILY_INDICATOR,      0x322E3000 }, /* "2.0\0" */
+            { TPM_PT_LEVEL,                 0x00000000 },
+            { TPM_PT_REVISION,              0x00000000 },
+            { TPM_PT_DAY_OF_YEAR,           0x0000013F },
+            { TPM_PT_YEAR,                  0x000007DA },
+            { TPM_PT_MANUFACTURER,          0x454D5245 }, /* 'EMRE' */
+            { TPM_PT_VENDOR_STRING_1,       0x454D5245 }, /* 'EMRE' */
+            { TPM_PT_VENDOR_STRING_2,       0x00000000 },
+            { TPM_PT_VENDOR_STRING_3,       0x00000000 },
+            { TPM_PT_VENDOR_STRING_4,       0x00000000 },
+            { TPM_PT_VENDOR_TPM_TYPE,       0x00000000 },
+            { TPM_PT_FIRMWARE_VERSION_1,    0x00010000 },
+            { TPM_PT_FIRMWARE_VERSION_2,    0x00000001 },
+            { TPM_PT_MAX_DIGEST,            0x00000040 }, //64? ( Need to check with igor, I guess he wrote this in the header file.)
+            { TPM_PT_TOTAL_COMMANDS,        0x00000006 }, // Number of commands implemented, only this one is needed for boot up. 
+        };
+        const size_t NUM_FIXED = sizeof(fixed_props) / sizeof(fixed_props[0]);
 
-    /* If buffer not allocated, allocate and zero it */
-    if (*resp_buf == NULL) {
-        *resp_buf = malloc(4096);
-        if (!*resp_buf) return TPM_RC_FAILURE;
-        memset(*resp_buf, 0, 4096);
-    }
+        /* If buffer not allocated, allocate and zero it */
+        if (*resp_buf == NULL) {
+            *resp_buf = malloc(4096);
+            if (!*resp_buf) return TPM_RC_FAILURE;
+            memset(*resp_buf, 0, 4096);
+        }
 
-    if (capability =! TPM_CAP_TPM_PROPERTIES){
-        /* return empty list for other caps */
-        printf("Capability not implemented yet. Default, return empty list and RC_SUCCESS \n");
-        const uint32_t body_len = 1 + 4 + 4;
-        const uint32_t total_len = TPM_RESPONSE_HEADER_SIZE + body_len;
+        /* build body: moreData(1) + capability(4) + count(4) + entries */
+        const uint32_t N = 1;
+        uint32_t body_len = 1 + 4 + 4 + N * 8; /* 1 + capability + count + entries */
+        uint32_t total_len = (uint32_t)TPM_RESPONSE_HEADER_SIZE + body_len;
+
+        if ((size_t)total_len > 4096) {
+            return TPM_RC_FAILURE;
+        }
+
+        /* write body (header will be written by tpm_sim_execute after the handler returns) */
         size_t off = TPM_RESPONSE_HEADER_SIZE;
-        (*resp_buf)[off + 0] = 0x00; /* moreData = NO */
-        write_be32(*resp_buf + off + 1, capability);
-        write_be32(*resp_buf + off + 5, 0); /* count = 0 */
-        *resp_len = total_len;
+        (*resp_buf)[off + 0] = 0x00;                /* moreData = NO */
+        write_be32(*resp_buf + off + 1, capability);/* capability */
+        write_be32(*resp_buf + off + 5, (uint32_t)N); // How many propery is being returned.
+
+        // Write property and its value.
+        size_t entry_off = off + 9; /* 1 +4 +4 = 9 bytes offset after header */
+        write_be32(*resp_buf + entry_off + 0, property); /* property */
+        write_be32(*resp_buf + entry_off + 4, find_prop_value(fixed_props, property, NUM_FIXED)); /* its value */
+
+        // Size is being set here for header later.
+        *resp_len = (size_t) total_len;
+
+        /* debug */
+        printf("DBG: full response bytes =");
+        for (size_t i = 0; i < *resp_len; ++i) printf(" %02X", (*resp_buf)[i]);
+        printf("\n");
         return TPM_RC_SUCCESS;
     }
 
-    /* build body: moreData(1) + capability(4) + count(4) + entries */
-    const uint32_t N = 1;
-    uint32_t body_len = 1 + 4 + 4 + N * 8; /* 1 + capability + count + entries */
-    uint32_t total_len = (uint32_t)TPM_RESPONSE_HEADER_SIZE + body_len;
+    if(capability == TPM_CAP_COMMANDS){
+        static const uint32_t impl_cc[] = {
+            /* start with the standard lowest CC (TPM_CC_FIRST = 0x0000011F) */
+            TPM_CC_FIRST, /* 0x0000011F */
+            TPM_CC_HierarchyChangeAuth,
+            TPM_CC_SelfTest,                
+            TPM_CC_Startup,                 
+            TPM_CC_GetCapability,           
+            TPM_CC_GetRandom,
+            /* Add more implemented commands here in ascending order */
+        };
+        const size_t NUM_IMPL = sizeof(impl_cc) / sizeof(impl_cc[0]);
 
-    if ((size_t)total_len > 4096) {
-        return TPM_RC_FAILURE;
+        /* allocate resp_buf if needed */
+        if (*resp_buf == NULL) {
+            *resp_buf = malloc(4096);
+            if (!*resp_buf) return TPM_RC_FAILURE;
+            memset(*resp_buf, 0, 4096);
+        }
+
+        /* find first implemented command whose code >= property */
+        size_t start = 0;
+        while (start < NUM_IMPL && impl_cc[start] < property) {
+            start++;
+        }
+
+        size_t available = (start < NUM_IMPL) ? (NUM_IMPL - start) : 0;
+        uint32_t to_return = (propCount == 0) ? (uint32_t) available
+                                              : (uint32_t)((available < propCount) ? available : propCount);
+
+        /* body: moreData(1) + capability(4) + count(4) + to_return * 4 (each TPMA_CC is 4 bytes) */
+        uint8_t moreData = (available > to_return) ? 1 : 0;
+        uint32_t body_len = 1 + 4 + 4 + to_return * 4;
+        uint32_t total_len = (uint32_t)TPM_RESPONSE_HEADER_SIZE + body_len;
+        if ((size_t)total_len > 4096) {
+            return TPM_RC_FAILURE;
+        }
+
+        size_t off = TPM_RESPONSE_HEADER_SIZE;
+        (*resp_buf)[off + 0] = moreData ? 0x01 : 0x00;
+        write_be32(*resp_buf + off + 1, capability);   /* echo capability */
+        write_be32(*resp_buf + off + 5, to_return);    /* count */
+
+        /* write each TPMA_CC (here we use a simple encoding: lower 16 bits = command index) */
+        size_t entry_off = off + 9; /* after moreData+capability+count */
+        for (uint32_t i = 0; i < to_return; ++i) {
+            uint32_t cc = impl_cc[start + i];
+            uint32_t tpma_cc = (cc & 0x0000FFFFu); /* minimal TPMA_CC: commandIndex in low 16 bits */
+            write_be32(*resp_buf + entry_off + i * 4, tpma_cc);
+        }
+
+        /* set resp_len (header writer will use this value) */
+        *resp_len = (size_t) total_len;
+
+        /* debug */
+        printf("DBG: GetCapability(cap=0x%08X prop=0x%08X count=%u) -> more=%u returned=%u (start=%zu)\n",
+               capability, property, propCount, moreData, to_return, start);
+        printf("DBG: full response bytes =");
+        for (size_t i = 0; i < *resp_len; ++i) printf(" %02X", (*resp_buf)[i]);
+        printf("\n");
+
+        return TPM_RC_SUCCESS;        
+
     }
 
-    /* write body (header will be written by tpm_sim_execute after the handler returns) */
-    size_t off = TPM_RESPONSE_HEADER_SIZE;
-    (*resp_buf)[off + 0] = 0x00;                /* moreData = NO */
-    write_be32(*resp_buf + off + 1, capability);/* capability */
-    write_be32(*resp_buf + off + 5, (uint32_t)N); // How many propery is being returned.
+    // I HAVE NO IDEA ABOUT THIS ONE, NEED TO CHECK copy pasted from gpt.
+    if (capability == TPM_CAP_PCRS){
 
-    // Write property and its value.
-    size_t entry_off = off + 9; /* 1 +4 +4 = 9 bytes offset after header */
-    write_be32(*resp_buf + entry_off + 0, property); /* property */
-    write_be32(*resp_buf + entry_off + 4, find_prop_value(fixed_props, property, NUM_FIXED)); /* its value */
+        /* Minimal TPML_PCR_SELECTION response:
+        * moreData(1) + capability(4) + TPML_PCR_SELECTION
+        * TPML_PCR_SELECTION: UINT32 count + count * TPMS_PCR_SELECTION
+        * TPMS_PCR_SELECTION: TPMI_ALG_HASH (UINT16) + sizeOfSelect (UINT8) + pcrSelect[sizeOfSelect]
+        *
+        * We'll return one selection: SHA256, sizeOfSelect=3, pcrSelect=0xFF 0xFF 0xFF (PCR 0..23)
+        */
 
-    // Size is being set here for header later.
-    *resp_len = (size_t) total_len;
+        /* Ensure resp buffer */
+        if (*resp_buf == NULL) {
+            *resp_buf = malloc(4096);
+            if (!*resp_buf) return TPM_RC_FAILURE;
+            memset(*resp_buf, 0, 4096);
+        }
 
-    /* debug */
-    printf("DBG: full response bytes =");
-    for (size_t i = 0; i < *resp_len; ++i) printf(" %02X", (*resp_buf)[i]);
-    printf("\n");
+        const uint32_t sel_count = 1;
+        const uint16_t hash_alg = 0x000B; /* TPM_ALG_SHA256 */
+        const uint8_t  sizeOfSelect = 3;
+        const uint8_t  pcrSelect[3] = { 0xFF, 0xFF, 0xFF }; /* PCR 0..23 selected */
 
-    return TPM_RC_SUCCESS;
+        /* body length: moreData(1) + capability(4) + count(4) + for each selection (2 + 1 + sizeOfSelect) */
+        uint32_t body_len = 1 + 4 + 4 + (uint32_t)( (2 + 1 + sizeOfSelect) * sel_count );
+        uint32_t total_len = TPM_RESPONSE_HEADER_SIZE + body_len;
+        if ((size_t)total_len > 4096) return TPM_RC_FAILURE;
+
+        size_t off = TPM_RESPONSE_HEADER_SIZE;
+        (*resp_buf)[off + 0] = 0x00; /* moreData = NO */
+        write_be32(*resp_buf + off + 1, capability);    /* echo capability */
+        write_be32(*resp_buf + off + 5, (uint32_t)sel_count); /* TPML_PCR_SELECTION.count */
+
+        size_t entry_off = off + 9; /* after moreData + capability + count */
+
+        /* Write TPMS_PCR_SELECTION */
+        write_be16(*resp_buf + entry_off + 0, hash_alg);        /* hash (UINT16, big-endian) */
+        (*resp_buf)[entry_off + 2] = sizeOfSelect;              /* sizeOfSelect (UINT8) */
+        memcpy(*resp_buf + entry_off + 3, pcrSelect, sizeOfSelect); /* pcrSelect[] */
+
+        *resp_len = (size_t) total_len;
+
+        /* Debug */
+        printf("DBG: GetCapability(cap=TPM_CAP_PCRS prop=0x%08X count=%u) -> returns %u selection(s)\n",
+                property, propCount, (unsigned)sel_count);
+        printf("DBG: full response bytes =");
+        for (size_t i = 0; i < *resp_len; ++i) printf(" %02X", (*resp_buf)[i]);
+        printf("\n");
+
+        return TPM_RC_SUCCESS;
+
+    }
+    else{
+        printf("Capability didnt implemented yet.");
+        return TPM_RC_COMMAND_CODE;
+    }
 }
 
 
