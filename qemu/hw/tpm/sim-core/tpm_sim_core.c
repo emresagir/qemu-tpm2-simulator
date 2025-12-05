@@ -34,6 +34,7 @@ int tpm_sim_execute(tpm_sim_ctx *ctx,
                     const uint8_t *cmd_buf, size_t cmd_len,
                     uint8_t **resp_buf, size_t *resp_len) {
     printf("Debug, execute beginning\n");
+    *resp_len = TPM_RESPONSE_HEADER_SIZE; //Default, overwrite if needed.
     command command;
     command.commandData = cmd_buf;
     int result = SUCCESS; // I: shouldn't `result` be a TPM_RC? a response code?
@@ -70,10 +71,12 @@ int tpm_sim_execute(tpm_sim_ctx *ctx,
 
             //These four added for passing the boot sequence (self-test)
             case TPM_CC_SelfTest:
+                // Section 10.2 TPM2_SelfTest from Part3
+                // If fullTest is NO, and all functions have been tested, the TPM shall return TPM_RC_SUCCESS.
                 result = TPM_RC_SUCCESS;
                 break;
             case TPM_CC_GetCapability:
-                result = TPM_RC_SUCCESS;
+                result = tpm_cc_getcapability(&command, resp_buf, resp_len);
                 break;
             case TPM_CC_HierarchyControl:
                 result = TPM_RC_SUCCESS;
@@ -126,31 +129,33 @@ int tpm_sim_execute(tpm_sim_ctx *ctx,
             return -1; // allocation failed
         }
     }
-    //temp solution directly writing into the buffer.
-    if (result == TPM_RC_SUCCESS) {
-        *resp_len = 10;
-        (*resp_buf)[0] = (command.tag >> 8) & 0xFF;
-        (*resp_buf)[1] = command.tag & 0xFF;
-        (*resp_buf)[2] = 0x00; (*resp_buf)[3] = 0x00; 
-        (*resp_buf)[4] = 0x00; (*resp_buf)[5] = 0x0A; // size = 10
-        (*resp_buf)[6] = 0x00; (*resp_buf)[7] = 0x00; 
-        (*resp_buf)[8] = 0x00; (*resp_buf)[9] = 0x00; // SUCCESS
-    } else {
-        *resp_len = 10;
-        (*resp_buf)[0] = 0x80; (*resp_buf)[1] = 0x01; // NO_SESSIONS
-        (*resp_buf)[2] = 0x00; (*resp_buf)[3] = 0x00;
-        (*resp_buf)[4] = 0x00; (*resp_buf)[5] = 0x0A; // size = 10
-        (*resp_buf)[6] = (result >> 24) & 0xFF;
-        (*resp_buf)[7] = (result >> 16) & 0xFF;
-        (*resp_buf)[8] = (result >> 8) & 0xFF;
-        (*resp_buf)[9] = result & 0xFF;
+
+    /* Use marshal_response_header to write the canonical 10-byte header */
+    uint32_t header_written = marshal_response_header(*resp_buf, 4096, &command, *resp_len, (TPM_RC) result);
+    if (header_written != *resp_len) {
+        printf("Failed to write response header\n");
+        return -1;
     }
+
+    // DEBUG/TEST
+    printf("DBG: response header bytes =");
+    for (size_t i = 0; i < header_written; ++i) {
+        printf(" %02X", (*resp_buf)[i]);
+    }
+    printf("\n");
+
+    /* For now we return only header (no body). Set resp_len accordingly. */
+    *resp_len = header_written;
+
+    /* If you want to include a minimal payload for testing, append it after header_written
+       and update *resp_len accordingly. Do not overwrite the header. */
+
     
     //E : Cannot commment this line even tho I am writing to the buffer above, memcpy needed for it to boot-up and see /dev/tpm0 (I dunno why)
-    response_header header = build_response_header(&command, (TPM_RC) result);
-    if(result != TPM_RC_COMMAND_CODE){ 
-       memcpy(*resp_buf, &header, sizeof(response_header)); // write response header //This line giving seg fault
-    }
+    //response_header header = build_response_header(&command, (TPM_RC) result);
+    //if(result != TPM_RC_COMMAND_CODE){ 
+    //   memcpy(*resp_buf, &header, sizeof(response_header)); // write response header //This line giving seg fault
+    //}
 
     return result;
 }
@@ -167,6 +172,7 @@ int parse_command_header(uint8_t *cmd_buf, size_t cmd_len, command *command) {
     }
 
     // TODO: I: we really need to implement (un)marshalling helper functions :/
+    // NEWTODO: E: Helper funcs added. Need to change this part and test it.
     // 2 bytes are tag.
     command->tag = (uint16_t) cmd_buf[0] << 8
                 | (uint16_t) cmd_buf[1];
@@ -225,27 +231,65 @@ int check_tag(uint16_t command_tag) {
     }
 }
 
-response_header build_response_header(command *command, TPM_RC result) {
-    /* All info from Section 6.6 of Part 2
-    Response = Tag + ResponseSize + ResponseCode */
-    response_header response_header;
-    response_header.response_size = TPM_RESPONSE_HEADER_SIZE; // Tag(2) + ResponseSize(4) + ResponseCode(4) = 10 bytes
+/* marshal_response_header: writes canonical 10-byte response header into buf.
+ * buf must have at least TPM_RESPONSE_HEADER_SIZE bytes available.
+ * Returns number of bytes written (10) or 0 on error.
+ * 
+ *  Tag(2) + ResponseSize(4) + ResponseCode(4)
+ */
+/*
+When command produces a body, compute response_size = 10 + body_len + (auth area if sessions), 
+call this function after you set response_size, or modify it to accept response_size as argument.
+*/
+uint32_t marshal_response_header(uint8_t *buf, size_t buf_len, command *command, size_t resp_len, TPM_RC result)
+{
+    if (buf_len < TPM_RESPONSE_HEADER_SIZE && buf_len < resp_len){
+        printf("buf_length is not enough \n");
+        return 0;
+    }
+    if(resp_len == 0){
+        resp_len = TPM_RESPONSE_HEADER_SIZE;
+    }
+
+    uint16_t out_tag;
+    uint32_t response_size = (uint32_t) resp_len; 
+    uint32_t response_code = (uint32_t) result;
 
     if (result == TPM_RC_SUCCESS) {
-        response_header.tag = command->tag;
-        /* TODO: implement the rest of the response size calculation based on handles, parameters, and sessions
-        response_header.response_size += command->handle_num*sizeof(TPM_HANDLE);
-        response_header.response_size += command->parameter_size;
-        response_header.response_size += (command->tag == TPM_ST_SESSIONS) ? command->auth_size + sizeof(uint32_t) : 0; */
-        response_header.response_code = TPM_RC_SUCCESS; // When a command succeeds, the TPM shall return TPM_RC_SUCCESS (0 0016) and will update any authorization-session nonce associated with the command.
-    }
-    else {
-        response_header.tag = TPM_ST_NO_SESSIONS; // When a command fails to complete for any reason, the TPM shall return a TPM_ST (UINT16) with a value of TPM_TAG_RSP_COMMAND or TPM_ST_NO_SESSIONS
-        response_header.response_code = result;
+        out_tag = command->tag; /* preserve command tag for success */
+    } else {
+        out_tag = TPM_ST_NO_SESSIONS; /* spec: error responses use NO_SESSIONS tag */
     }
 
-    return response_header;
+    write_be16(buf + 0, out_tag);
+    write_be32(buf + 2, response_size);
+    write_be32(buf + 6, response_code);
+
+    return response_size;
 }
+
+
+// response_header build_response_header(command *command, TPM_RC result) {
+//     /* All info from Section 6.6 of Part 2
+//     Response = Tag + ResponseSize + ResponseCode */
+//     response_header response_header;
+//     response_header.response_size = TPM_RESPONSE_HEADER_SIZE; // Tag(2) + ResponseSize(4) + ResponseCode(4) = 10 bytes
+
+//     if (result == TPM_RC_SUCCESS) {
+//         response_header.tag = command->tag;
+//         /* TODO: implement the rest of the response size calculation based on handles, parameters, and sessions
+//         response_header.response_size += command->handle_num*sizeof(TPM_HANDLE);
+//         response_header.response_size += command->parameter_size;
+//         response_header.response_size += (command->tag == TPM_ST_SESSIONS) ? command->auth_size + sizeof(uint32_t) : 0; */
+//         response_header.response_code = TPM_RC_SUCCESS; // When a command succeeds, the TPM shall return TPM_RC_SUCCESS (0 0016) and will update any authorization-session nonce associated with the command.
+//     }
+//     else {
+//         response_header.tag = TPM_ST_NO_SESSIONS; // When a command fails to complete for any reason, the TPM shall return a TPM_ST (UINT16) with a value of TPM_TAG_RSP_COMMAND or TPM_ST_NO_SESSIONS
+//         response_header.response_code = result;
+//     }
+
+//     return response_header;
+// }
 
 /*
 size_t build_response_body(command *command, TPM_RC result, uint8_t **response_buffer) {

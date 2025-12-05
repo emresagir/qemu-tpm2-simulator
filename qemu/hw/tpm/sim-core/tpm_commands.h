@@ -23,12 +23,26 @@ typedef struct command_descriptor {
     // uint8_t out_param_num;
 } command_descriptor;
 
+//For properties of getCapability.
+typedef struct tagged_prop { 
+    uint32_t prop_ID; 
+    uint32_t value; 
+} tagged_prop;
+
 extern command_descriptor command_descriptors[TPM_NUMBER_OF_CC];
 
 // TPM2_* command handlers
 TPM_RC tpm_cc_getrandom(command *command, uint8_t **resp_buf, size_t *resp_len);
+TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_len);
 
 // TPM2_* backend functions; TODO: maybe move to another file
 int crypto_getrandom(uint16_t bytes_requested, uint8_t *out, uint16_t *out_actual);
+
+// Helpers
+uint16_t read_be16(const uint8_t *p);
+uint32_t read_be32(const uint8_t *p);
+void write_be16(uint8_t *p, uint16_t v);
+void write_be32(uint8_t *p, uint32_t v);
+uint32_t find_prop_value(tagged_prop arr[], uint32_t prop_ID, size_t arr_size);
 
 #endif /* TPM_COMMANDS_H */

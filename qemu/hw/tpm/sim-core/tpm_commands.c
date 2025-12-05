@@ -78,3 +78,132 @@ int crypto_getrandom(uint16_t bytes_requested, uint8_t *out, uint16_t *bytes_gen
     *bytes_generated = num_bytes;
     return 0;
 }
+
+// E: TODO, this is a minimal implementation which returns okay every time. Need to improve. 
+/* GetCapability with simple continuation state so kernel can page results.
+ * Drop-in replacement for your existing tpm_cc_getcapability.
+ */
+// Response structure : 
+// moreData (0 = no more data) | 4 byte capability | 4 byte count (N=1 for now) | 4 byte property/ID | 4 byte value 
+TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_len)
+{
+    size_t param_offset = TPM_HEADER_SIZE + (size_t)command->handleNum * 4;
+    if (command->commandSize < param_offset + 12) {
+        return -1;
+    }
+
+    uint32_t capability = read_be32(command->commandData + param_offset);
+    uint32_t property   = read_be32(command->commandData + param_offset + 4);
+    uint32_t propCount  = read_be32(command->commandData + param_offset + 8);
+    // Debug
+    printf("DBG: GetCapability(cap=0x%08X prop=0x%08X count=%u)\n",
+    capability, property, propCount);
+
+    // Properties will be used by capabilities.
+    static const struct tagged_prop fixed_props[] = {
+        { TPM_PT_FAMILY_INDICATOR,      0x322E3000 }, /* "2.0\0" */
+        { TPM_PT_LEVEL,                 0x00000000 },
+        { TPM_PT_REVISION,              0x00000000 },
+        { TPM_PT_DAY_OF_YEAR,           0x0000013F },
+        { TPM_PT_YEAR,                  0x000007DA },
+        { TPM_PT_MANUFACTURER,          0x454D5245 }, /* 'EMRE' */
+        { TPM_PT_VENDOR_STRING_1,       0x454D5245 }, /* 'EMRE' */
+        { TPM_PT_VENDOR_STRING_2,       0x00000000 },
+        { TPM_PT_VENDOR_STRING_3,       0x00000000 },
+        { TPM_PT_VENDOR_STRING_4,       0x00000000 },
+        { TPM_PT_VENDOR_TPM_TYPE,       0x00000000 },
+        { TPM_PT_FIRMWARE_VERSION_1,    0x00010000 },
+        { TPM_PT_FIRMWARE_VERSION_2,    0x00000001 },
+        { TPM_PT_TOTAL_COMMANDS,        0x00000001 }, /* TPM_PT_TOTAL_COMMANDS */
+    };
+    const size_t NUM_FIXED = sizeof(fixed_props) / sizeof(fixed_props[0]);
+
+    /* If buffer not allocated, allocate and zero it */
+    if (*resp_buf == NULL) {
+        *resp_buf = malloc(4096);
+        if (!*resp_buf) return TPM_RC_FAILURE;
+        memset(*resp_buf, 0, 4096);
+    }
+
+    if (capability =! TPM_CAP_TPM_PROPERTIES){
+        /* return empty list for other caps */
+        printf("Capability not implemented yet. Default, return empty list and RC_SUCCESS \n");
+        const uint32_t body_len = 1 + 4 + 4;
+        const uint32_t total_len = TPM_RESPONSE_HEADER_SIZE + body_len;
+        size_t off = TPM_RESPONSE_HEADER_SIZE;
+        (*resp_buf)[off + 0] = 0x00; /* moreData = NO */
+        write_be32(*resp_buf + off + 1, capability);
+        write_be32(*resp_buf + off + 5, 0); /* count = 0 */
+        *resp_len = total_len;
+        return TPM_RC_SUCCESS;
+    }
+
+    /* build body: moreData(1) + capability(4) + count(4) + entries */
+    const uint32_t N = 1;
+    uint32_t body_len = 1 + 4 + 4 + N * 8; /* 1 + capability + count + entries */
+    uint32_t total_len = (uint32_t)TPM_RESPONSE_HEADER_SIZE + body_len;
+
+    if ((size_t)total_len > 4096) {
+        return TPM_RC_FAILURE;
+    }
+
+    /* write body (header will be written by tpm_sim_execute after the handler returns) */
+    size_t off = TPM_RESPONSE_HEADER_SIZE;
+    (*resp_buf)[off + 0] = 0x00;                /* moreData = NO */
+    write_be32(*resp_buf + off + 1, capability);/* capability */
+    write_be32(*resp_buf + off + 5, (uint32_t)N); // How many propery is being returned.
+
+    // Write property and its value.
+    size_t entry_off = off + 9; /* 1 +4 +4 = 9 bytes offset after header */
+    write_be32(*resp_buf + entry_off + 0, property); /* property */
+    write_be32(*resp_buf + entry_off + 4, find_prop_value(fixed_props, property, NUM_FIXED)); /* its value */
+
+    // Size is being set here for header later.
+    *resp_len = (size_t) total_len;
+
+    /* debug */
+    printf("DBG: full response bytes =");
+    for (size_t i = 0; i < *resp_len; ++i) printf(" %02X", (*resp_buf)[i]);
+    printf("\n");
+
+    return TPM_RC_SUCCESS;
+}
+
+
+// Property finder helper, returns the value which matches with the prop_ID in the array.
+uint32_t find_prop_value(tagged_prop arr[], uint32_t prop_ID, size_t arr_size){
+    for (int i = 0 ; i < arr_size ; i++ ){
+        if (prop_ID == arr[i].prop_ID){
+            return arr[i].value;
+        }
+    }
+    //If no entry in the property table, return -1 
+    printf("Propert is not in the table\n");
+    return -1;
+}
+
+/* --- Big-endian helpers --- */
+uint16_t read_be16(const uint8_t *p)
+{
+    return (uint16_t)p[0] << 8 | (uint16_t)p[1];
+}
+
+uint32_t read_be32(const uint8_t *p)
+{
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 |
+           (uint32_t)p[2] << 8  | (uint32_t)p[3];
+}
+
+void write_be16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)((v >> 8) & 0xFF);
+    p[1] = (uint8_t)(v & 0xFF);
+}
+
+void write_be32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)((v >> 24) & 0xFF);
+    p[1] = (uint8_t)((v >> 16) & 0xFF);
+    p[2] = (uint8_t)((v >> 8) & 0xFF);
+    p[3] = (uint8_t)(v & 0xFF);
+}
