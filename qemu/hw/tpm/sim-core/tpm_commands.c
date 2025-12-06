@@ -112,6 +112,7 @@ TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_l
     // So need to send every property I guess. 
     {
         // Properties will be used by capabilities.
+        // NEEDS TO BE IN ORDER
         static const struct tagged_prop fixed_props[] = {
             { TPM_PT_FAMILY_INDICATOR,      0x322E3000 }, /* "2.0\0" */
             { TPM_PT_LEVEL,                 0x00000000 },
@@ -138,9 +139,38 @@ TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_l
             memset(*resp_buf, 0, 4096);
         }
 
+        // find first implemented property whose code >= given property in the command. 
+        // "If the property selects an unimplemented property, the next higher implemented property is returned."
+        // From section 30.2.1 of Part 3.
+        uint32_t start = 0;
+        while (start < NUM_FIXED && fixed_props[start].prop_ID < property) {
+            start++;
+        }
+
+        uint32_t available;
+
+        if (start < NUM_FIXED) {
+            available = NUM_FIXED - start;
+        } else {
+            available = 0;
+        }
+
+        uint32_t to_return;
+        if (propCount == 0) {
+            // Caller wants all available properties
+            to_return = (uint32_t)available;
+        } else {
+            // Caller wants a specific number of properties
+            if (available < propCount) {
+                to_return = (uint32_t)available;
+            } else {
+                to_return = (uint32_t)propCount;
+            }
+        }
+
         /* build body: moreData(1) + capability(4) + count(4) + entries */
-        const uint32_t N = 1;
-        uint32_t body_len = 1 + 4 + 4 + N * 8; /* 1 + capability + count + entries */
+        uint8_t moreData = (available > to_return) ? 1 : 0;
+        uint32_t body_len = 1 + 4 + 4 + to_return * 8; // 1 + capability + count + entries, 4 byte ID 4 byte Value = 8.
         uint32_t total_len = (uint32_t)TPM_RESPONSE_HEADER_SIZE + body_len;
 
         if ((size_t)total_len > 4096) {
@@ -149,19 +179,23 @@ TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_l
 
         /* write body (header will be written by tpm_sim_execute after the handler returns) */
         size_t off = TPM_RESPONSE_HEADER_SIZE;
-        (*resp_buf)[off + 0] = 0x00;                /* moreData = NO */
+        (*resp_buf)[off + 0] = moreData ? 0x01 : 0x00;
         write_be32(*resp_buf + off + 1, capability);/* capability */
-        write_be32(*resp_buf + off + 5, (uint32_t)N); // How many propery is being returned.
+        write_be32(*resp_buf + off + 5, to_return); // How many propery is being returned.
 
         // Write property and its value.
         size_t entry_off = off + 9; /* 1 +4 +4 = 9 bytes offset after header */
-        write_be32(*resp_buf + entry_off + 0, property); /* property */
-        write_be32(*resp_buf + entry_off + 4, find_prop_value(fixed_props, property, NUM_FIXED)); /* its value */
+        for(uint32_t i = 0; i < to_return; ++i){
+            write_be32(*resp_buf + entry_off + (i*8), fixed_props[start + i].prop_ID); /* property */
+            write_be32(*resp_buf + entry_off + 4 +(i*8), fixed_props[start + i].value); /* its value */
+        }
 
         // Size is being set here for header later.
         *resp_len = (size_t) total_len;
 
         /* debug */
+        printf("DBG: GetCapability(cap=0x%08X prop=0x%08X count=%u) -> more=%u returned=%u (start=%zu)\n",
+               capability, property, propCount, moreData, to_return, start);
         printf("DBG: full response bytes =");
         for (size_t i = 0; i < *resp_len; ++i) printf(" %02X", (*resp_buf)[i]);
         printf("\n");
@@ -194,9 +228,27 @@ TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_l
             start++;
         }
 
-        size_t available = (start < NUM_IMPL) ? (NUM_IMPL - start) : 0;
-        uint32_t to_return = (propCount == 0) ? (uint32_t) available
-                                              : (uint32_t)((available < propCount) ? available : propCount);
+        size_t available;
+
+        if (start < NUM_IMPL) {
+            available = NUM_IMPL - start;
+        } else {
+            available = 0;
+        }
+
+        uint32_t to_return;
+
+        if (propCount == 0) {
+            // Caller wants all available properties
+            to_return = (uint32_t)available;
+        } else {
+            // Caller wants a specific number of properties
+            if (available < propCount) {
+                to_return = (uint32_t)available;
+            } else {
+                to_return = (uint32_t)propCount;
+            }
+        }
 
         /* body: moreData(1) + capability(4) + count(4) + to_return * 4 (each TPMA_CC is 4 bytes) */
         uint8_t moreData = (available > to_return) ? 1 : 0;
