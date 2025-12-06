@@ -5,9 +5,26 @@
 #include "tpm_commands.h"
 #include <stdint.h>
 #include <stdlib.h>
+#include <openssl/evp.h>
+#include <stdbool.h>
+
+
+typedef struct tpm_sim_key {
+    bool                in_use;
+    TPM_HANDLE          handle;
+    TPMI_RH_HIERARCHY   hierarchy;
+
+    bool                persistent;
+    EVP_PKEY            *pkey; // OpenSSL key structure RSA key FOR NOW   
+} tpm_sim_key;
+
 
 typedef struct tpm_sim_ctx {
-        char *storage_dir;
+    char                *storage_dir;
+
+    bool                initialized;
+    tpm_sim_key         keys[TPM_SIM_MAX_KEYS];
+    TPM_HANDLE          next_handle;
 } tpm_sim_ctx;
 
 typedef struct response_header {

@@ -1,9 +1,11 @@
 #include "tpm_commands.h"
 #include "tpm_definitions.h"
+#include "tpm_sim.h"
 #include <stdlib.h>
 #include <stdint.h>
 #include <openssl/rand.h>
 #include <openssl/crypto.h>
+#include <openssl/bn.h>
 
 /* Table indexed by command code - TPM_CC_FIRST. Stores command descriptions, including number of handles, type of inputs, type of outputs, etc. */
 command_descriptor command_descriptors[TPM_NUMBER_OF_CC] = {
@@ -78,3 +80,204 @@ int crypto_getrandom(uint16_t bytes_requested, uint8_t *out, uint16_t *bytes_gen
     *bytes_generated = num_bytes;
     return 0;
 }
+
+#define TPM_SU_CLEAR ((uint16_t)0x0000)
+#define TPM_SU_STATE ((uint16_t)0x0001)
+
+TPM_RC tpm_cc_startup(tpm_sim_ctx *ctx, command *command, uint8_t **resp_buf, size_t *resp_len) {
+    if (!ctx) {
+        return TPM_RC_FAILURE;
+    }
+    if (command->commandSize < TPM_HEADER_SIZE + 2) { // input should be a uint16_t indicating the startup type
+        return TPM_RC_COMMAND_SIZE;
+    }
+
+    uint8_t *p = cmd -> commandData + TPM_HEADER_SIZE;
+    uint16_t startup_type = (uint16_t) p[0] << 8 | (uint16_t) p[1];
+
+    if (startup_type != TPM_SU_CLEAR && startup_type != TPM_SU_STATE) {
+        return TPM_RC_VALUE; //S: use a proper RC from spec, or COMMAND_SIZE????
+    }
+
+    ctx->initialized = true;
+
+    *resp_buf = NULL;
+    *resp_len = 0;
+    return TPM_RC_SUCCESS;
+}
+
+
+TPM_RC tpm_cc_createprimary(tpm_sim_ctx *ctx, command *command, uint8_t **resp_buf, size_t *resp_len) {
+    
+    if (!ctx) return TPM_RC_FAILURE;
+
+    const uint8_t *buf = command->commandData;
+    size_t len = command->commandSize;
+    size_t offset = TPM_HEADER_SIZE;
+
+    //1. primaryHandle
+    if (offset + 4 > len) return TPM_RC_COMMAND_SIZE;
+    TPMI_RH_HIERARCHY primaryHandle = (uint32_t) buf[offset] << 24
+                                   | (uint32_t) buf[offset + 1] << 16
+                                   | (uint32_t) buf[offset + 2] << 8
+                                   | (uint32_t) buf[offset + 3];
+    offset += 4;
+
+    if (primaryHandle != TPM_RH_OWNER) {
+        return TPM_RC_HIERARCHY; // only owner hierarchy supported for now
+    }
+
+    //2. inSensitive
+    TPM2B_GENERIC inSensitive;
+    if (!unmarshal_TPM2B(buf, len, &offset, &inSensitive)) {
+        return TPM_RC_COMMAND_SIZE;
+    }
+
+    //3. inPublic
+    TPM2B_GENERIC inPublic;
+    if (!unmarshal_TPM2B(buf, len, &offset, &inPublic)) {
+        return TPM_RC_COMMAND_SIZE;
+    }
+
+    size_t poff = 0;
+    if (inPublic.size < 10) { // minimal size check
+        return TPM_RC_VALUE;
+    }   
+    uint16_t type = (uint16_t) inPublic.buffer[poff] << 8 | (uint16_t) inPublic.buffer[poff + 1];
+    poff +=2;
+    poff += 2 +4 ; // skip nameAlg (2) + objectAttributes(4)
+
+    TPM2B_GENERIC authPolicy; //skip authPolicy
+    if (!unmarshal_TPM2B(inPublic.buffer, inPublic.size, &poff, &authPolicy)) {
+        return TPM_RC_VALUE;
+    }
+
+    if (type != 0x0001) { // TPM_ALG_RSA
+        return TPM_RC_VALUE;
+    }
+
+    // for now we just ignore and enforce 2048 bits by implementation not by request
+
+    //4. outsideInfo
+    TPM2B_GENERIC outsideInfo;
+    if (!unmarshal_TPM2B(buf, len, &offset, &outsideInfo)) {
+        return TPM_RC_COMMAND_SIZE;
+    }
+
+    //5. creationPCR
+    //For now: accept zero-length PCR selection (count==0) and ignore others.
+
+    if (offset < len) {
+        if (offset + 4 > len) return TPM_RC_COMMAND_SIZE;
+        uint32_t pcrSelectionCount = (uint32_t) buf[offset] << 24
+                                   | (uint32_t) buf[offset + 1] << 16
+                                   | (uint32_t) buf[offset + 2] << 8
+                                   | (uint32_t) buf[offset + 3];
+        offset +=4;
+
+        if (pcrSelectionCount != 0) {
+            return TPM_RC_VALUE; // only zero-length PCR selection supported for now
+        }
+    }
+
+    //create the primary key
+    tpm_sim_key *key = NULL;
+    TPM_RC rc = sim_generate_primary_rsa(ctx, primaryHandle, &key);
+    if (rc != TPM_RC_SUCCESS || !key || !key->pkey) {
+        return rc ? rc : TPM_RC_FAILURE;
+    }
+
+
+    //build response
+    RSA *rsa = EVP_PKEY_get0_RSA(key->pkey);
+    if (!rsa) {
+        return TPM_RC_FAILURE;
+    }
+
+    const BIGNUM *n = NULL;
+    RSA_get0_key(rsa, &n, NULL, NULL);
+    int modBytes = BN_num_bytes(n);
+    if (modBytes <= 0 || modBytes > 512) {
+        return TPM_RC_FAILURE;
+    }
+    
+    //very simplfied outpublic
+
+    uint8_t outPublic1Buf[1024];
+    size_t op = 0;
+
+    //publicArea.type
+    outPublic1Buf[op++] = 0x00; outPublic1Buf[op++] = 0x01; // TPM_ALG_RSA
+    //nameAlg
+    outPublic1Buf[op++] = 0x00; outPublic1Buf[op++] = 0x0B; // TPM_ALG_SHA256
+    //objectAttributes, fixed flags, ex: 0x00060012 just as a demo
+    outPublic1Buf[op++] = 0x00; outPublic1Buf[op++] = 0x06;
+    outPublic1Buf[op++] = 0x00; outPublic1Buf[op++] = 0x12;
+
+    //authPolicy TPM2B_DIGEST size=0
+    outPublic1Buf[op++] = 0x00; outPublic1Buf[op++] = 0x00;
+
+    //symmetric TPMT_SYM_DEF_OBJECT
+    outPublic1Buf[op++] = 0x00; outPublic1Buf[op++] = 0x10; // TPM_ALG_NULL
+    outPublic1Buf[op++] = 0x00; outPublic1Buf[op++] = 0x00; // keyBits=0
+    outPublic1Buf[op++] = 0x00; outPublic1Buf[op++] = 0x00; // mode 0
+
+    //scheme TPMT_RSA_SCHEME
+    outPublic1Buf[op++] = 0x00; outPublic1Buf[op++] = 0x10; // TPM_ALG_NULL
+    outPublic1Buf[op++] = 0x00; outPublic1Buf[op++] = 0x00; // details empty
+
+    //keyBits
+    outPublic1Buf[op++] = 0x08; outPublic1Buf[op++] = 0x00; // 2048 bits
+
+    //exponent
+    outPublic1Buf[op++] = 0x00; outPublic1Buf[op++] = 0x00; 
+    outPublic1Buf[op++] = 0x00; outPublic1Buf[op++] = 0x00; // default exponent 65537
+
+    //unique 
+    outPublic1Buf[op++] = (modBytes >> 8) & 0xFF;
+    outPublic1Buf[op++] = modBytes & 0xFF;
+    BN_bn2bin(n, outPublic1Buf + op);
+    op += modBytes;
+
+    //wrap into TPM2B_PUBLIC size + publicArea
+    uint8_t outPublic2B[1024];
+    size_t op2 = 0;
+    outPublic2B[op2++] = (op >> 8) & 0xFF;
+    outPublic2B[op2++] = op & 0xFF;
+    memcpy(outPublic2B + op2, outPublic1Buf, op);
+    op2 += op;
+
+    //build response body: handle + outPublic + creationData(0) + creationHash(0) + creationTicket(0)
+    size_t bodyLen = 4 + op2 + 2 + 2 + 2; // handle + outPublic + zero-length creationData + zero-length creationHash + zero-length creationTicket
+    uint8_t *bodyBuf = (uint8_t *) malloc(bodyLen);
+    if (!bodyBuf) {
+        return TPM_RC_FAILURE;
+    }
+
+    size_t w = 0; // object handle
+    bodyBuf[w++] = (key->handle >> 24) & 0xFF;
+    bodyBuf[w++] = (key->handle >> 16) & 0xFF;
+    bodyBuf[w++] = (key->handle >> 8) & 0xFF;
+    bodyBuf[w++] = key->handle & 0xFF;
+
+    // outPublic
+    memcpy(bodyBuf + w, outPublic2B, op2);
+    w += op2;
+    // creationData size=0
+    bodyBuf[w++] = 0x00; bodyBuf[w++] = 0x00;
+    // creationHash size=0
+    bodyBuf[w++] = 0x00; bodyBuf[w++] = 0x00;
+    // creationTicket size=0
+    bodyBuf[w++] = 0x80; bodyBuf[w++] = 0x01; // tag TPM_ST_CREATION_TICKET
+    bodyBuf[w++] = (primaryHandle >> 24) & 0xFF;
+    bodyBuf[w++] = (primaryHandle >> 16) & 0xFF;
+    bodyBuf[w++] = (primaryHandle >> 8) & 0xFF;
+    bodyBuf[w++] = primaryHandle & 0xFF;
+    bodyBuf[w++] = 0x00; bodyBuf[w++] = 0x00; // size=0
+
+    *resp_buf = bodyBuf;
+    *resp_len = w;
+
+    return TPM_RC_SUCCESS;
+}
+

@@ -2,6 +2,7 @@
 #define TPM_DEFINITIONS_H
 
 #include <stdint.h>
+#include <stdbool.h>
 
 typedef uint16_t TPMI_ST_COMMAND_TAG;
 typedef uint32_t TPM_CC;
@@ -9,6 +10,17 @@ typedef uint32_t TPM_RC;
 
 // From Table 34 and 35 of Part 2.
 typedef uint32_t TPM_HANDLE;
+
+// From Table 36 of Part 2.
+typedef uint32_t TPMI_RH_HIERARCHY;
+
+//From Table 36 of Part 2.
+#define TPM_RH_OWNER        ((TPMI_RH_HIERARCHY) 0x40000001)
+#define TPM_RH_NULL         ((TPMI_RH_HIERARCHY) 0x40000007)
+
+//Simple simulator limits
+#define TPM_SIM_MAX_KEYS 16
+#define TPM_SIM_FIRST_HANDLE ((TPM_HANDLE) 0x81000001)
 
 #define TPM_RESPONSE_HEADER_SIZE (sizeof(TPMI_ST_COMMAND_TAG) + sizeof(uint32_t) + sizeof(TPM_RC))
 
