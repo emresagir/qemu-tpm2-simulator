@@ -1,8 +1,10 @@
 #ifndef TPM_DEFINITIONS_H
 #define TPM_DEFINITIONS_H
 
+#include "qemu/osdep.h"
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 
 typedef uint16_t TPMI_ST_COMMAND_TAG;
 typedef uint32_t TPM_CC;
@@ -37,6 +39,9 @@ typedef uint32_t TPMI_RH_HIERARCHY;
 #define TPM_RC_COMMAND_CODE (TPM_RC) (RC_VER1 + 0x043)
 #define RC_FMT1             (TPM_RC) (0x080)
 #define TPM_RC_INSUFFICIENT (TPM_RC) (RC_FMT1 + 0x01A)
+#define TPM_RC_VALUE        (TPM_RC) (RC_FMT1 + 0x002)  // 0x082  (VALUE error)
+#define TPM_RC_HIERARCHY    (TPM_RC) (RC_FMT1 + 0x00A)  // 0x08A  ( HIERARCHY error)
+
 
 #define TPM_NUMBER_OF_CC    130
 
@@ -71,5 +76,16 @@ typedef uint32_t TPMI_RH_HIERARCHY;
 
 // From Table 14 of Part 1.
 #define TPM_HEADER_SIZE 10
+
+typedef struct TPM2B_GENERIC {
+    uint16_t size;
+    uint8_t  buffer[2048];   
+} TPM2B_GENERIC;
+
+// unmarshal_TPM2B 
+int unmarshal_TPM2B(const uint8_t *buf, size_t len, size_t *offset, TPM2B_GENERIC *out);
+
+typedef struct command command;
+typedef struct response_header response_header;
 
 #endif /* TPM_DEFINITIONS_H */

@@ -1,5 +1,5 @@
 #include "tpm_sim.h"
-#include "tpm_definitions.h"
+#include "hw/tpm/sim-core/tpm_definitions.h"
 #include "tpm_commands.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,7 +81,7 @@ int tpm_sim_execute(tpm_sim_ctx *ctx,
             result = tpm_cc_startup(ctx, &command, resp_buf, resp_len); //S: added for passing boot-up sequence
             break;
         case TPM_CC_CreatePrimary:
-            result = tpm_cc_createprimary(&command, resp_buf, resp_len); //S: added for testing createprimary command
+            result = tpm_cc_createprimary(ctx, &command, resp_buf, resp_len); //S: added for testing createprimary command
             break;
         case TPM_CC_Shutdown:
             result = tpm_cc_shutdown(ctx, &command, resp_buf, resp_len); //S: added for passing boot-up sequence
@@ -224,13 +224,7 @@ static tpm_sim_key *sim_find_key_slot(tpm_sim_ctx *ctx, TPM_HANDLE handle) {
     return NULL; // not found
 }
 
-
-typedef struct {
-    uint16_t size;
-    uint8_t buffer[1024]; // arbitrary max size
-} TPM2B_GENERIC;
-
-static int unmarshal_TPM2B(const uint8_t *buf, size_t len, size_t *offset, TPM2B_GENERIC *out) {
+int unmarshal_TPM2B(const uint8_t *buf, size_t len, size_t *offset, TPM2B_GENERIC *out) {
     if (*offset + 2 > len) return 0;
     out->size = (uint16_t)buf[*offset] << 8 | (uint16_t)buf[*offset + 1];
     *offset += 2;
@@ -384,15 +378,14 @@ void tpm_sim_destroy(tpm_sim_ctx *ctx)
 }
 
 
-
-static TPM_RC sim_generate_primary_rsa(tpm_sim_ctx *ctx, TPMI_RH_HIERARCHY hierarchy, tpm_sim_key **out_key) {
+TPM_RC sim_generate_primary_rsa(tpm_sim_ctx *ctx, TPMI_RH_HIERARCHY hierarchy, tpm_sim_key **out_key) {
     tpm_sim_key *slot = sim_alloc_key_slot(ctx);
     if (!slot) {
         return TPM_RC_INSUFFICIENT;
     }
 
     // Generate RSA key using OpenSSL
-    EVP_PKEY *pkey = EVP_PKEY_CTX_new();
+    EVP_PKEY *pkey = EVP_PKEY_new();
     if (!pkey) {
         slot->in_use = false;
         return TPM_RC_FAILURE; 

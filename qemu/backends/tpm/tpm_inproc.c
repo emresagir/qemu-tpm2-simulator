@@ -32,7 +32,6 @@ typedef struct TPMInprocState {
 /* create backend */
 static TPMBackend *tpm_inproc_create(QemuOpts *opts)
 {
-    printf("Debug, tpm_inproc_create\n");
     Object *obj = object_new(TYPE_TPM_INPROC);
     TPMInprocState *s = TPM_INPROC(obj);
     const char *p;
@@ -58,7 +57,6 @@ static TPMBackend *tpm_inproc_create(QemuOpts *opts)
 /* finalize instance: destroy sim and free resources */
 static void tpm_inproc_inst_finalize(Object *obj)
 {
-    printf("Debug, tpm_inproc_inst_finalize\n");
     TPMInprocState *s = TPM_INPROC(obj);
     if (s->sim) {
         tpm_sim_destroy(s->sim);
@@ -70,7 +68,6 @@ static void tpm_inproc_inst_finalize(Object *obj)
 
 static void tpm_inproc_handle_request(TPMBackend *tb, TPMBackendCmd *cmd, Error **errp)
 {
-    printf("Debug, handle_request\n");
     TPMInprocState *s = TPM_INPROC(tb);
     uint8_t *resp = NULL;
     size_t resp_len = 0;
@@ -82,23 +79,20 @@ static void tpm_inproc_handle_request(TPMBackend *tb, TPMBackendCmd *cmd, Error 
         return;
     }
 
-    /* DEBUGGG !!!!!!!!!*/
-    printf("Debug, calling tpm_sim_execute\n");
-    /* Call the simulator core */
-
+// cal the simulator core
     if (cmd->in && cmd->in_len >= 10) {
     uint16_t tag = (cmd->in[0] << 8) | cmd->in[1];
     uint32_t cmdSize = (cmd->in[2] << 24) | (cmd->in[3] << 16) |
                        (cmd->in[4] << 8) | cmd->in[5];
     uint32_t commandCode = (cmd->in[6] << 24) | (cmd->in[7] << 16) |
                            (cmd->in[8] << 8) | cmd->in[9];
+    #if DEBUG == 1
     fprintf(stderr, "\n tpm_inproc: incoming cmd tag=0x%04x size=%u code=0x%08x\n",
             tag, cmdSize, commandCode);
+    #endif
     }
-    /* DEBUGGG !!!!!!!!!*/
-    
+
     r = tpm_sim_execute(s->sim, cmd->in, cmd->in_len, &resp, &resp_len);
-    printf("Debug, execute returned\n");
 
     if (r != TPM_RC_SUCCESS || resp == NULL) { // r check might need to be changed to TPM_RC_SUCCESS
         error_setg(errp, "tpm_inproc: tpm_sim_execute failed (rc=%d)", r);

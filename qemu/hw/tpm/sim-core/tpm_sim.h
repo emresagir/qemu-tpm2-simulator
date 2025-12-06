@@ -1,10 +1,12 @@
 #ifndef TPM_SIM_H
 #define TPM_SIM_H
 
-#include "tpm_definitions.h"
-#include "tpm_commands.h"
+
+#include "qemu/osdep.h"
+#include "hw/tpm/sim-core/tpm_definitions.h"
 #include <stdint.h>
 #include <stdlib.h>
+#include <stddef.h>
 #include <openssl/evp.h>
 #include <stdbool.h>
 
@@ -18,6 +20,8 @@ typedef struct tpm_sim_key {
     EVP_PKEY            *pkey; // OpenSSL key structure RSA key FOR NOW   
 } tpm_sim_key;
 
+typedef struct tpm_sim_ctx tpm_sim_ctx;
+typedef struct tpm_sim_key tpm_sim_key;
 
 typedef struct tpm_sim_ctx {
     char                *storage_dir;
@@ -46,5 +50,8 @@ int parse_command_handles(uint8_t *cmd_buf, size_t cmd_len, command *command);
 int check_tag(uint16_t command_tag);
 response_header build_response_header(command *command, TPM_RC result);
 // size_t build_response_body(command *command, TPM_RC result, uint8_t **response_buffer);
+
+TPM_RC sim_generate_primary_rsa(tpm_sim_ctx *ctx, TPMI_RH_HIERARCHY hierarchy, tpm_sim_key **out_key);
+
 
 #endif /* TPM_SIM_H */

@@ -3,7 +3,13 @@
 
 #include "tpm_definitions.h"
 #include <stdlib.h>
+#include <stddef.h>
 #include <stdint.h>
+#include "qemu/osdep.h"
+#include "hw/tpm/sim-core/tpm_sim.h" 
+#include "hw/tpm/sim-core/tpm_definitions.h"
+
+typedef struct tpm_sim_ctx tpm_sim_ctx;
 
 typedef struct command {
     TPMI_ST_COMMAND_TAG tag;

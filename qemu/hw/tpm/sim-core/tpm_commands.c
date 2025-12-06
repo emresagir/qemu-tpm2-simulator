@@ -1,11 +1,16 @@
-#include "tpm_commands.h"
-#include "tpm_definitions.h"
-#include "tpm_sim.h"
+#include "qemu/osdep.h"
+#include <string.h> 
 #include <stdlib.h>
 #include <stdint.h>
 #include <openssl/rand.h>
+#include <openssl/rsa.h>
+#include <openssl/evp.h>
 #include <openssl/crypto.h>
 #include <openssl/bn.h>
+#include "hw/tpm/sim-core/tpm_definitions.h"
+#include "hw/tpm/sim-core/tpm_sim.h"
+#include "hw/tpm/sim-core/tpm_commands.h"
+
 
 /* Table indexed by command code - TPM_CC_FIRST. Stores command descriptions, including number of handles, type of inputs, type of outputs, etc. */
 command_descriptor command_descriptors[TPM_NUMBER_OF_CC] = {
@@ -92,7 +97,7 @@ TPM_RC tpm_cc_startup(tpm_sim_ctx *ctx, command *command, uint8_t **resp_buf, si
         return TPM_RC_COMMAND_SIZE;
     }
 
-    uint8_t *p = cmd -> commandData + TPM_HEADER_SIZE;
+    uint8_t *p = command->commandData + TPM_HEADER_SIZE;
     uint16_t startup_type = (uint16_t) p[0] << 8 | (uint16_t) p[1];
 
     if (startup_type != TPM_SU_CLEAR && startup_type != TPM_SU_STATE) {
@@ -103,6 +108,30 @@ TPM_RC tpm_cc_startup(tpm_sim_ctx *ctx, command *command, uint8_t **resp_buf, si
 
     *resp_buf = NULL;
     *resp_len = 0;
+    return TPM_RC_SUCCESS;
+}
+
+/**
+ * tpm_cc_shutdown
+ *
+ * Implements a minimal TPM2_Shutdown handler.
+ *
+ * For now we do not model any complex TPM state transitions. We simply return
+ * a SUCCESS response with an empty body (only the standard TPM2 response header
+ * will be added by tpm_sim_execute()).
+ */
+TPM_RC tpm_cc_shutdown(tpm_sim_ctx *ctx,
+                       command *command,
+                       uint8_t **resp_buf,
+                       size_t *resp_len)
+{
+    (void)ctx;      // currently unused
+    (void)command;  // no command-specific fields needed for Shutdown
+
+    /* No response parameters for Shutdown → empty body */
+    *resp_buf = NULL;
+    *resp_len = 0;
+
     return TPM_RC_SUCCESS;
 }
 
@@ -189,7 +218,7 @@ TPM_RC tpm_cc_createprimary(tpm_sim_ctx *ctx, command *command, uint8_t **resp_b
 
 
     //build response
-    RSA *rsa = EVP_PKEY_get0_RSA(key->pkey);
+    RSA *rsa = (RSA *) EVP_PKEY_get0_RSA(key->pkey  );
     if (!rsa) {
         return TPM_RC_FAILURE;
     }
