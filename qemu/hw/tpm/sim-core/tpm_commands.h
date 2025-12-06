@@ -5,6 +5,9 @@
 #include <stdlib.h>
 #include <stdint.h>
 
+#define DEBUG 0
+
+
 typedef struct command {
     TPMI_ST_COMMAND_TAG tag;
     uint32_t commandSize;
@@ -43,6 +46,5 @@ uint16_t read_be16(const uint8_t *p);
 uint32_t read_be32(const uint8_t *p);
 void write_be16(uint8_t *p, uint16_t v);
 void write_be32(uint8_t *p, uint32_t v);
-uint32_t find_prop_value(tagged_prop arr[], uint32_t prop_ID, size_t arr_size);
 
 #endif /* TPM_COMMANDS_H */

@@ -79,18 +79,13 @@ int crypto_getrandom(uint16_t bytes_requested, uint8_t *out, uint16_t *bytes_gen
     return 0;
 }
 
-// E: TODO, this is a minimal implementation which returns okay every time. Need to improve. 
-/* GetCapability with simple continuation state so kernel can page results.
- * Drop-in replacement for your existing tpm_cc_getcapability.
- */
-// Response structure : 
-// moreData (0 = no more data) | 4 byte capability | 4 byte count (N=1 for now) | 4 byte property/ID | 4 byte value 
+// E: Right now 3 out of 12 capabilities implemented in this command with a if else structure. For Boot-up pass purpose.
 // Capability and property requests during boot up:
 /*
-    6, 129 (DONE)
-    2, 11F  
-    (TPM_CAP_COMMANDS), (TPM_CC_FIRST) (need to return implemented command list)
-    5, 0
+    (CAP),   (Property)
+    0x0..06, 0x0..129 (DONE)
+    0x0..02, 0x0..11F (DONE)
+    0x0..05, 0x0..0 (DONE but need to check)
 */
 TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_len)
 {
@@ -102,14 +97,14 @@ TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_l
     uint32_t capability = read_be32(command->commandData + param_offset);
     uint32_t property   = read_be32(command->commandData + param_offset + 4);
     uint32_t propCount  = read_be32(command->commandData + param_offset + 8);
-    // Debug
+    #if DEBUG == 1
     printf("DBG: GetCapability(cap=0x%08X prop=0x%08X count=%u)\n",
     capability, property, propCount);
+    #endif
 
+    // Response of TPM_CAP_TPM_PROPERTIES,
+    // moreData (0/1 = no more data / more data) | 4 byte capability | 4 byte count (N=1 for now) | 4 byte property/ID | 4 byte value 
     if(capability == TPM_CAP_TPM_PROPERTIES) 
-    // TODO 05/12/2025 : NEED TO FIX THIS ONE, when try to run random number, 
-    //it says no digest but this loser asks the property 0x0..0100 which is the beginning 
-    // So need to send every property I guess. 
     {
         // Properties will be used by capabilities.
         // NEEDS TO BE IN ORDER
@@ -193,12 +188,13 @@ TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_l
         // Size is being set here for header later.
         *resp_len = (size_t) total_len;
 
-        /* debug */
+        #if DEBUG == 1
         printf("DBG: GetCapability(cap=0x%08X prop=0x%08X count=%u) -> more=%u returned=%u (start=%zu)\n",
                capability, property, propCount, moreData, to_return, start);
         printf("DBG: full response bytes =");
         for (size_t i = 0; i < *resp_len; ++i) printf(" %02X", (*resp_buf)[i]);
         printf("\n");
+        #endif
         return TPM_RC_SUCCESS;
     }
 
@@ -263,6 +259,7 @@ TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_l
         write_be32(*resp_buf + off + 1, capability);   /* echo capability */
         write_be32(*resp_buf + off + 5, to_return);    /* count */
 
+        // From Section 8.9 of Part 2.
         /* write each TPMA_CC (here we use a simple encoding: lower 16 bits = command index) */
         size_t entry_off = off + 9; /* after moreData+capability+count */
         for (uint32_t i = 0; i < to_return; ++i) {
@@ -274,18 +271,19 @@ TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_l
         /* set resp_len (header writer will use this value) */
         *resp_len = (size_t) total_len;
 
-        /* debug */
+        #if DEBUG == 1
         printf("DBG: GetCapability(cap=0x%08X prop=0x%08X count=%u) -> more=%u returned=%u (start=%zu)\n",
                capability, property, propCount, moreData, to_return, start);
         printf("DBG: full response bytes =");
         for (size_t i = 0; i < *resp_len; ++i) printf(" %02X", (*resp_buf)[i]);
         printf("\n");
+        #endif
 
         return TPM_RC_SUCCESS;        
 
     }
 
-    // I HAVE NO IDEA ABOUT THIS ONE, NEED TO CHECK copy pasted from gpt.
+    // TODO: Check later, throwing some errors(more like warnings bcs TPM works) while booting up.
     if (capability == TPM_CAP_PCRS){
 
         /* Minimal TPML_PCR_SELECTION response:
@@ -327,12 +325,13 @@ TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_l
 
         *resp_len = (size_t) total_len;
 
-        /* Debug */
+        #if DEBUG == 1
         printf("DBG: GetCapability(cap=TPM_CAP_PCRS prop=0x%08X count=%u) -> returns %u selection(s)\n",
                 property, propCount, (unsigned)sel_count);
         printf("DBG: full response bytes =");
         for (size_t i = 0; i < *resp_len; ++i) printf(" %02X", (*resp_buf)[i]);
         printf("\n");
+        #endif
 
         return TPM_RC_SUCCESS;
 
@@ -343,18 +342,6 @@ TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_l
     }
 }
 
-
-// Property finder helper, returns the value which matches with the prop_ID in the array.
-uint32_t find_prop_value(tagged_prop arr[], uint32_t prop_ID, size_t arr_size){
-    for (int i = 0 ; i < arr_size ; i++ ){
-        if (prop_ID == arr[i].prop_ID){
-            return arr[i].value;
-        }
-    }
-    //If no entry in the property table, return -1 
-    printf("Propert is not in the table\n");
-    return -1;
-}
 
 /* --- Big-endian helpers --- */
 uint16_t read_be16(const uint8_t *p)

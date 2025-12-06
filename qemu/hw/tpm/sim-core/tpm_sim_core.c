@@ -33,7 +33,6 @@ TODO: 5.3-5.7 all needs to be analyzed and implemented if needed.
 int tpm_sim_execute(tpm_sim_ctx *ctx,
                     const uint8_t *cmd_buf, size_t cmd_len,
                     uint8_t **resp_buf, size_t *resp_len) {
-    printf("Debug, execute beginning\n");
     *resp_len = TPM_RESPONSE_HEADER_SIZE; //Default, overwrite if needed.
     command command;
     command.commandData = cmd_buf;
@@ -88,38 +87,12 @@ int tpm_sim_execute(tpm_sim_ctx *ctx,
                 result = TPM_RC_SUCCESS;
                 break;
 
-            /* E: 
-            it checks 1.2 TPM and throws the error below. (Maybe need to configure qemu side to know that the lib is 2.0) 
-            (Could be added to issues maybe.)
-
-            [    3.052314] clocksource: Switched to clocksource tsc
-            [    3.092696] Linux agpgart interface v0.103
-            Debug, handle_request
-            Debug, calling tpm_sim_execute
-
-            tpm_inproc: incoming cmd tag=0x8001 size=22 code=0x0000017a
-            Debug, execute beginning
-            Debug, execute returned
-            [    3.108607] tpm_tis MSFT0101:00: 1.2 TPM (device-id 0x1, rev-id 1)
-            Debug, handle_request
-            Debug, calling tpm_sim_execute
-
-            tpm_inproc: incoming cmd tag=0x00c1 size=22 code=0x00000065
-            Debug, execute beginning
-            Bad command tag!Debug, execute returned
-            qemu-system-x86_64: tpm_inproc: tpm_sim_execute failed (rc=30)
-            [    3.110061] tpm tpm0: A TPM error (9) occurred attempting to determine the timeouts
-
-            */
-            
             default: // return TPM_RC_COMMAND_CODE if command is not implemented
                 printf("Command not implemented!");
                 result = TPM_RC_COMMAND_CODE;
                 break;
         }
     }
-    //TEST, E: afai learned, only way to pass all the checks in the beginning, is this line.
-    result = TPM_RC_SUCCESS;
 
     // Allocate response buffer if not already allocated.
     if (*resp_buf == NULL) {
@@ -131,31 +104,20 @@ int tpm_sim_execute(tpm_sim_ctx *ctx,
     }
 
     /* Use marshal_response_header to write the canonical 10-byte header */
-    uint32_t header_written = marshal_response_header(*resp_buf, 4096, &command, *resp_len, (TPM_RC) result);
-    if (header_written != *resp_len) {
+    uint32_t response_length_returned = marshal_response_header(*resp_buf, 4096, &command, *resp_len, (TPM_RC) result);
+    if (response_length_returned != *resp_len) {
         printf("Failed to write response header\n");
         return -1;
     }
+    *resp_len = response_length_returned;
 
-    // DEBUG/TEST
+    #if  DEBUG == 1
     printf("DBG: response header bytes =");
-    for (size_t i = 0; i < header_written; ++i) {
+    for (size_t i = 0; i < response_length_returned; ++i) {
         printf(" %02X", (*resp_buf)[i]);
     }
     printf("\n");
-
-    /* For now we return only header (no body). Set resp_len accordingly. */
-    *resp_len = header_written;
-
-    /* If you want to include a minimal payload for testing, append it after header_written
-       and update *resp_len accordingly. Do not overwrite the header. */
-
-    
-    //E : Cannot commment this line even tho I am writing to the buffer above, memcpy needed for it to boot-up and see /dev/tpm0 (I dunno why)
-    //response_header header = build_response_header(&command, (TPM_RC) result);
-    //if(result != TPM_RC_COMMAND_CODE){ 
-    //   memcpy(*resp_buf, &header, sizeof(response_header)); // write response header //This line giving seg fault
-    //}
+    #endif
 
     return result;
 }
@@ -231,13 +193,13 @@ int check_tag(uint16_t command_tag) {
     }
 }
 
-/* marshal_response_header: writes canonical 10-byte response header into buf.
- * buf must have at least TPM_RESPONSE_HEADER_SIZE bytes available.
- * Returns number of bytes written (10) or 0 on error.
- * 
- *  Tag(2) + ResponseSize(4) + ResponseCode(4)
- */
 /*
+marshal_response_header: writes canonical 10-byte response header into buf.
+Returns number of bytes written or error 0.
+
+ Structure : 
+ Tag(2) + ResponseSize(4) + ResponseCode(4)
+ 
 When command produces a body, compute response_size = 10 + body_len + (auth area if sessions), 
 call this function after you set response_size, or modify it to accept response_size as argument.
 */
@@ -268,39 +230,6 @@ uint32_t marshal_response_header(uint8_t *buf, size_t buf_len, command *command,
     return response_size;
 }
 
-
-// response_header build_response_header(command *command, TPM_RC result) {
-//     /* All info from Section 6.6 of Part 2
-//     Response = Tag + ResponseSize + ResponseCode */
-//     response_header response_header;
-//     response_header.response_size = TPM_RESPONSE_HEADER_SIZE; // Tag(2) + ResponseSize(4) + ResponseCode(4) = 10 bytes
-
-//     if (result == TPM_RC_SUCCESS) {
-//         response_header.tag = command->tag;
-//         /* TODO: implement the rest of the response size calculation based on handles, parameters, and sessions
-//         response_header.response_size += command->handle_num*sizeof(TPM_HANDLE);
-//         response_header.response_size += command->parameter_size;
-//         response_header.response_size += (command->tag == TPM_ST_SESSIONS) ? command->auth_size + sizeof(uint32_t) : 0; */
-//         response_header.response_code = TPM_RC_SUCCESS; // When a command succeeds, the TPM shall return TPM_RC_SUCCESS (0 0016) and will update any authorization-session nonce associated with the command.
-//     }
-//     else {
-//         response_header.tag = TPM_ST_NO_SESSIONS; // When a command fails to complete for any reason, the TPM shall return a TPM_ST (UINT16) with a value of TPM_TAG_RSP_COMMAND or TPM_ST_NO_SESSIONS
-//         response_header.response_code = result;
-//     }
-
-//     return response_header;
-// }
-
-/*
-size_t build_response_body(command *command, TPM_RC result, uint8_t **response_buffer) {
-    if (result != TPM_RC_SUCCESS) {
-        // no body for error responses
-        return 0;
-    }
-
-
-}
-*/
 
 //allocating memory for storing context(state), keys, storage dir etc. 
 //being called by tpm_inproc backend. (backend/tpm/tpm_inproc)
