@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <openssl/rand.h>
 #include <openssl/rsa.h>
+#include <openssl/sha.h>
 #include <openssl/evp.h>
 #include <openssl/crypto.h>
 #include <openssl/bn.h>
@@ -18,8 +19,7 @@ command_descriptor command_descriptors[TPM_NUMBER_OF_CC] = {
 };
 
 // TODO: return more specific error codes
-/* I: we can also implement a more generic tpm_cc function that correctly unmarshals the input parameters (as well as marshals the response parameters) based on the command code. We can use a table indexed by command code for that. The pattern can be used to call the correct handler function (crypto_getrandom in this case) in a generic way. But we can do that later when refactoring everything. */
-TPM_RC tpm_cc_getrandom(command *command, uint8_t **resp_buf, size_t *resp_len) {
+/* I: we can also implement a more generic tpm_cc function that correctly unmarshals the input parameters (as well as marshals the response parameters) based on the command code. We can use a table indexed by command code for that. The pattern can be used to call the correct handler function (crypto_get_random_bytes in this case) in a generic way. But we can do that later when refactoring everything. */TPM_RC tpm_cc_getrandom(command *command, uint8_t **resp_buf, size_t *resp_len) {
     if (command->commandSize < 2) { // input should be a uint16_t indicating the requested number of bytes
         return TPM_RC_FAILURE;
     }
@@ -41,7 +41,7 @@ TPM_RC tpm_cc_getrandom(command *command, uint8_t **resp_buf, size_t *resp_len) 
 
     // generate random bytes and fill the response buffer
     uint16_t bytes_generated = 0;
-    if (crypto_getrandom(bytes_requested, response_buffer + 2, &bytes_generated) != 0) {
+    if (crypto_get_random_bytes(bytes_requested, response_buffer + 2, &bytes_generated) != TPM_RC_SUCCESS) {
         free(response_buffer - TPM_RESPONSE_HEADER_SIZE);
         return TPM_RC_FAILURE;
     }
@@ -61,14 +61,14 @@ static void secure_zero(void *p, size_t n) {
 }
 
 // using OpenSSL's RAND_bytes to generate random bytes. Should be cryptographically secure, however I don't expect it to fulfill all technical TPM requirements. This simulator must be now linked with OpenSSL during compilation.
-int crypto_getrandom(uint16_t bytes_requested, uint8_t *out, uint16_t *bytes_generated) {
+TPM_RC crypto_get_random_bytes(uint16_t bytes_requested, uint8_t *out, uint16_t *bytes_generated) {
     if (!out || !bytes_generated) {
-        return 1;
+        return TPM_RC_FAILURE;
     }
 
     if (bytes_requested == 0) {
         *bytes_generated = 0;
-        return 0;
+        return TPM_RC_SUCCESS;
     }
 
     uint16_t num_bytes = bytes_requested;
@@ -79,11 +79,11 @@ int crypto_getrandom(uint16_t bytes_requested, uint8_t *out, uint16_t *bytes_gen
     if (RAND_bytes(out, (int) num_bytes) != 1) {
         secure_zero(out, num_bytes);
         *bytes_generated = 0;
-        return 1;
+        return TPM_RC_FAILURE;
     }
 
     *bytes_generated = num_bytes;
-    return 0;
+    return TPM_RC_SUCCESS;
 }
 
 // E: Right now 3 out of 12 capabilities implemented in this command with a if else structure. For Boot-up pass purpose.
@@ -596,4 +596,96 @@ void write_be32(uint8_t *p, uint32_t v)
     p[1] = (uint8_t)((v >> 16) & 0xFF);
     p[2] = (uint8_t)((v >> 8) & 0xFF);
     p[3] = (uint8_t)(v & 0xFF);
+}
+
+uint16_t bits_to_bytes(uint16_t bits) {
+    return (bits + 7) >> 3;
+}
+
+TPM_RC crypto_create_symmetric_object(OBJECT *object) {
+    TPMT_PUBLIC *public_area = &object->public_area;
+    TPMT_SENSITIVE *sensitive = &object->sensitive;
+    TPM_RC result = TPM_RC_SUCCESS;
+
+    sensitive->sensitive_type = public_area->type;
+    switch (public_area->type) {
+        case TPM_ALG_SYMCIPHER:
+            result = crypto_generate_symmetric_key(public_area, sensitive);
+            break;
+        default:
+            result = TPM_RC_FAILURE;
+            break;
+    }
+
+    if (result != TPM_RC_SUCCESS) {
+        return result;
+    }
+
+    // TODO: handle auth_value
+    sensitive->auth_value.size = 0; // not used for now
+
+    result = crypto_get_random_bytes(SHA256_DIGEST_SIZE, sensitive->seed_value.buffer, &sensitive->seed_value.size); // generate a random seed value (using SHA256 size for now)
+    if (result != TPM_RC_SUCCESS) {
+        return result;
+    }
+
+
+    if (public_area->type == TPM_ALG_SYMCIPHER || public_area->type == TPM_ALG_KEYEDHASH) {
+        crypto_compute_symmetric_unique(public_area, sensitive, &public_area->unique);
+    }
+
+    return result;
+}
+
+TPM_RC crypto_generate_symmetric_key(TPMT_PUBLIC *public_area, TPMT_SENSITIVE *sensitive) {
+    uint16_t key_bits = public_area->parameters.key_bits;
+    TPM_RC result;
+
+    if ((key_bits % RADIX_BITS) != 0) { // check if key is a multiple of RADIX_BITS
+        return TPM_RC_KEY_SIZE;
+    }
+
+    // TODO: check if a new key should be created or just imported (TPMS_SENSITIVE_CREATE)
+    result = crypto_get_random_bytes(bits_to_bytes(key_bits), sensitive->sensitive.buffer, &sensitive->sensitive.size);
+    if (result != TPM_RC_SUCCESS) {
+        result = TPM_RC_FAILURE;
+    }
+    else if (sensitive->sensitive.size == 0) {
+        result = TPM_RC_NO_RESULT;
+    }
+    else {
+        result = TPM_RC_SUCCESS;
+    }
+
+    return result;
+}
+
+TPM_RC crypto_compute_symmetric_unique(TPMT_PUBLIC *public_area, TPMT_SENSITIVE *sensitive, TPMU_PUBLIC_ID *unique) {
+    TPM_RC result;
+    switch (public_area->name_algo) {
+        case TPM_ALG_SHA256:
+            result = crypto_compute_symmetric_unique_sha256(sensitive, unique->buffer, &unique->size);
+            break;
+        default:
+            result = TPM_RC_FAILURE;
+    }
+
+    return result;
+}
+
+TPM_RC crypto_compute_symmetric_unique_sha256(TPMT_SENSITIVE *sensitive, uint8_t *output, uint16_t *output_size) {
+    SHA256_CTX sha256;
+
+    if(!sensitive || !output || !output_size) {
+        return TPM_RC_FAILURE;
+    }
+
+    // unique = Hash(sensitive->seed_value || sensitive->sensitive)
+    SHA256_Init(&sha256);
+    SHA256_Update(&sha256, sensitive->seed_value.buffer, sensitive->seed_value.size);
+    SHA256_Update(&sha256, sensitive->sensitive.buffer, sensitive->sensitive.size);
+    SHA256_Final(output, &sha256);
+    *output_size = SHA256_DIGEST_SIZE;
+
+    return TPM_RC_SUCCESS;
 }
