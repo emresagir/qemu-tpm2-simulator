@@ -30,18 +30,18 @@
 TODO: 5.3-5.7 all needs to be analyzed and implemented if needed.
 */
 
-int tpm_sim_execute(tpm_sim_ctx *ctx,
+TPM_RC tpm_sim_execute(tpm_sim_ctx *ctx,
                     const uint8_t *cmd_buf, size_t cmd_len,
                     uint8_t **resp_buf, size_t *resp_len) {
     *resp_len = TPM_RESPONSE_HEADER_SIZE; //Default, overwrite if needed.
     command command;
     command.commandData = cmd_buf;
-    int result = SUCCESS; // I: shouldn't `result` be a TPM_RC? a response code?
-    if (parse_command_header(cmd_buf, cmd_len, &command) != SUCCESS) { // check if the header was parsed correctly
+    TPM_RC result = TPM_RC_SUCCESS;
+    if (parse_command_header(cmd_buf, cmd_len, &command) != TPM_RC_SUCCESS) { // check if the header was parsed correctly
         printf("Problem with parsing the command header!");
         result = TPM_RC_INSUFFICIENT;
     }
-    else if (check_tag(command.tag) != SUCCESS) { // check if the tag is correct
+    else if (check_tag(command.tag) != TPM_RC_SUCCESS) { // check if the tag is correct
         printf("Bad command tag!");
         result = TPM_RC_BAD_TAG;
     }
@@ -49,7 +49,7 @@ int tpm_sim_execute(tpm_sim_ctx *ctx,
         printf("Command size mismatch!");
         result = TPM_RC_COMMAND_SIZE;
     }
-    else if (parse_command_handles(cmd_buf, cmd_len, &command) != SUCCESS) { // check if handles were parsed correctly
+    else if (parse_command_handles(cmd_buf, cmd_len, &command) != TPM_RC_SUCCESS) { // check if handles were parsed correctly
         printf("Problem with parsing the command handles!");
         result = TPM_RC_INSUFFICIENT;
     }
@@ -61,7 +61,7 @@ int tpm_sim_execute(tpm_sim_ctx *ctx,
     // TODO: Check the CommandCode and implement handlers for the functionalities.
 
     // if every check passed, execute the command.
-    if (result == SUCCESS) {
+    if (result == TPM_RC_SUCCESS) {
         // dispatch to the command handler based on commandCode
         switch (command.commandCode) {
             case TPM_CC_GetRandom:
@@ -122,15 +122,11 @@ int tpm_sim_execute(tpm_sim_ctx *ctx,
     return result;
 }
 
-/*
-Header Parser,
-Return -1, insufficient length for a header.
-Return 1, success.
-*/
-int parse_command_header(uint8_t *cmd_buf, size_t cmd_len, command *command) {
+// Header Parser,
+TPM_RC parse_command_header(uint8_t *cmd_buf, size_t cmd_len, command *command) {
 
     if (cmd_len < TPM_HEADER_SIZE) {
-        return -1;
+        return TPM_RC_COMMAND_SIZE;
     }
 
     // TODO: I: we really need to implement (un)marshalling helper functions :/
@@ -151,19 +147,19 @@ int parse_command_header(uint8_t *cmd_buf, size_t cmd_len, command *command) {
                         | (uint32_t) cmd_buf[8] << 8
                         | (uint32_t) cmd_buf[9];
 
-    return 1;
+    return TPM_RC_SUCCESS;
 }
 
 // I: for now, we assume that commands have a fixed number of handles. This is not true for all commands (as some have optional handles), but it should be true for the commands we want to simulate.
-int parse_command_handles(uint8_t *cmd_buf, size_t cmd_len, command *command) {
+TPM_RC parse_command_handles(uint8_t *cmd_buf, size_t cmd_len, command *command) {
     command_descriptor cmd_desc = command_descriptors[command->commandCode - TPM_CC_FIRST];
     if (cmd_desc.handle_num == 0) { // no handles to parse
         command->handleNum = 0;
-        return 1;
+        return TPM_RC_SUCCESS;
     }
 
     if (cmd_desc.handle_num > TPM_HANDLE_MAX) {
-        return -1; // there's something wrong with the descriptor
+        return TPM_RC_SIZE; // there's something wrong with the descriptor
     }
 
     size_t idx = TPM_HEADER_SIZE;
@@ -176,20 +172,20 @@ int parse_command_handles(uint8_t *cmd_buf, size_t cmd_len, command *command) {
         idx += 4;
     }
 
-    return 1;
+    return TPM_RC_SUCCESS;
 }
 
 /* 1- The TPM shall successfully unmarshal a TPMI_ST_COMMAND_TAG and verify that it is either
     TPM_ST_SESSIONS or TPM_ST_NO_SESSIONS (TPM_RC_BAD_TAG).
     (FROM TPM2.0 Lib Part3:Commands)
 */
-int check_tag(uint16_t command_tag) {
+TPM_RC check_tag(uint16_t command_tag) {
     if (command_tag == TPM_ST_SESSIONS || command_tag == TPM_ST_NO_SESSIONS) {
         // Do what?
-        return 1;
+        return TPM_RC_SUCCESS;
     }
     else {
-        return -1;
+        return TPM_RC_SIZE;
     }
 }
 

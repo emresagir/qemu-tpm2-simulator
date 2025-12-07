@@ -39,7 +39,11 @@ TPM_RC tpm_cc_getrandom(command *command, uint8_t **resp_buf, size_t *resp_len);
 TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_len);
 
 // TPM2_* backend functions; TODO: maybe move to another file
-int crypto_getrandom(uint16_t bytes_requested, uint8_t *out, uint16_t *out_actual);
+TPM_RC crypto_get_random_bytes(uint16_t bytes_requested, uint8_t *out, uint16_t *out_actual);
+TPM_RC crypto_create_symmetric_object(OBJECT *object);
+TPM_RC crypto_generate_symmetric_key(TPMT_PUBLIC *public_area, TPMT_SENSITIVE *sensitive);
+TPM_RC crypto_compute_symmetric_unique(TPMT_PUBLIC *public_area, TPMT_SENSITIVE *sensitive, TPMU_PUBLIC_ID *unique);
+TPM_RC crypto_compute_symmetric_unique_sha256(TPMT_SENSITIVE *sensitive, uint8_t *output, uint16_t *output_size);
 
 // Helpers
 uint16_t read_be16(const uint8_t *p);
