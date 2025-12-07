@@ -33,6 +33,7 @@ TODO: 5.3-5.7 all needs to be analyzed and implemented if needed.
 TPM_RC tpm_sim_execute(tpm_sim_ctx *ctx,
                     const uint8_t *cmd_buf, size_t cmd_len,
                     uint8_t **resp_buf, size_t *resp_len) {
+    *resp_len = TPM_RESPONSE_HEADER_SIZE; //Default, overwrite if needed.
     command command;
     command.commandData = cmd_buf;
     TPM_RC result = TPM_RC_SUCCESS;
@@ -66,6 +67,26 @@ TPM_RC tpm_sim_execute(tpm_sim_ctx *ctx,
             case TPM_CC_GetRandom:
                 result = tpm_cc_getrandom(&command, resp_buf, resp_len);
                 break;
+
+            //These four added for passing the boot sequence (self-test)
+            case TPM_CC_SelfTest:
+                // Section 10.2 TPM2_SelfTest from Part3
+                // If fullTest is NO, and all functions have been tested, the TPM shall return TPM_RC_SUCCESS.
+                result = TPM_RC_SUCCESS;
+                break;
+            case TPM_CC_GetCapability:
+                result = tpm_cc_getcapability(&command, resp_buf, resp_len);
+                break;
+            case TPM_CC_HierarchyControl:
+                result = TPM_RC_SUCCESS;
+                break;
+            case TPM_CC_StirRandom:
+                result = TPM_RC_SUCCESS;
+                break;
+            case TPM_CC_HierarchyChangeAuth:
+                result = TPM_RC_SUCCESS;
+                break;
+
             default: // return TPM_RC_COMMAND_CODE if command is not implemented
                 printf("Command not implemented!");
                 result = TPM_RC_COMMAND_CODE;
@@ -73,9 +94,30 @@ TPM_RC tpm_sim_execute(tpm_sim_ctx *ctx,
         }
     }
 
-    response_header header;
-    result = build_response_header(&command, &header, result);
-    memcpy(*resp_buf, &header, sizeof(response_header)); // write response header
+    // Allocate response buffer if not already allocated.
+    if (*resp_buf == NULL) {
+        *resp_buf = malloc(4096); 
+        if (*resp_buf == NULL) {
+            printf("Allocation Failed!\n");
+            return -1; // allocation failed
+        }
+    }
+
+    /* Use marshal_response_header to write the canonical 10-byte header */
+    uint32_t response_length_returned = marshal_response_header(*resp_buf, 4096, &command, *resp_len, (TPM_RC) result);
+    if (response_length_returned != *resp_len) {
+        printf("Failed to write response header\n");
+        return -1;
+    }
+    *resp_len = response_length_returned;
+
+    #if  DEBUG == 1
+    printf("DBG: response header bytes =");
+    for (size_t i = 0; i < response_length_returned; ++i) {
+        printf(" %02X", (*resp_buf)[i]);
+    }
+    printf("\n");
+    #endif
 
     return result;
 }
@@ -88,6 +130,7 @@ TPM_RC parse_command_header(uint8_t *cmd_buf, size_t cmd_len, command *command) 
     }
 
     // TODO: I: we really need to implement (un)marshalling helper functions :/
+    // NEWTODO: E: Helper funcs added. Need to change this part and test it.
     // 2 bytes are tag.
     command->tag = (uint16_t) cmd_buf[0] << 8
                 | (uint16_t) cmd_buf[1];
@@ -146,23 +189,67 @@ TPM_RC check_tag(uint16_t command_tag) {
     }
 }
 
-TPM_RC build_response_header(command *command, response_header *header, TPM_RC rc_input) {
-    /* All info from Section 6.6 of Part 2
-    Response = Tag + ResponseSize + ResponseCode */
-    header->response_size = TPM_RESPONSE_HEADER_SIZE; // Tag(2) + ResponseSize(4) + ResponseCode(4) = 10 bytes
+/*
+marshal_response_header: writes canonical 10-byte response header into buf.
+Returns number of bytes written or error 0.
 
-    if (rc_input == TPM_RC_SUCCESS) {
-        header->tag = command->tag;
-        /* TODO: implement the rest of the response size calculation based on handles, parameters, and sessions
-        response_header.response_size += command->handle_num*sizeof(TPM_HANDLE);
-        response_header.response_size += command->parameter_size;
-        response_header.response_size += (command->tag == TPM_ST_SESSIONS) ? command->auth_size + sizeof(uint32_t) : 0; */
-        header->response_code = TPM_RC_SUCCESS; // When a command succeeds, the TPM shall return TPM_RC_SUCCESS (0 0016) and will update any authorization-session nonce associated with the command.
+ Structure : 
+ Tag(2) + ResponseSize(4) + ResponseCode(4)
+ 
+When command produces a body, compute response_size = 10 + body_len + (auth area if sessions), 
+call this function after you set response_size, or modify it to accept response_size as argument.
+*/
+uint32_t marshal_response_header(uint8_t *buf, size_t buf_len, command *command, size_t resp_len, TPM_RC result)
+{
+    if (buf_len < TPM_RESPONSE_HEADER_SIZE && buf_len < resp_len){
+        printf("buf_length is not enough \n");
+        return 0;
     }
-    else {
-        header->tag = TPM_ST_NO_SESSIONS; // When a command fails to complete for any reason, the TPM shall return a TPM_ST (UINT16) with a value of TPM_TAG_RSP_COMMAND or TPM_ST_NO_SESSIONS
-        header->response_code = rc_input;
+    if(resp_len == 0){
+        resp_len = TPM_RESPONSE_HEADER_SIZE;
     }
 
-    return TPM_RC_SUCCESS; // for now, always succeeds
+    uint16_t out_tag;
+    uint32_t response_size = (uint32_t) resp_len; 
+    uint32_t response_code = (uint32_t) result;
+
+    if (result == TPM_RC_SUCCESS) {
+        out_tag = command->tag; /* preserve command tag for success */
+    } else {
+        out_tag = TPM_ST_NO_SESSIONS; /* spec: error responses use NO_SESSIONS tag */
+    }
+
+    write_be16(buf + 0, out_tag);
+    write_be32(buf + 2, response_size);
+    write_be32(buf + 6, response_code);
+
+    return response_size;
+}
+
+
+//allocating memory for storing context(state), keys, storage dir etc. 
+//being called by tpm_inproc backend. (backend/tpm/tpm_inproc)
+tpm_sim_ctx *tpm_sim_create(const char *storage_dir)
+{
+    tpm_sim_ctx *ctx = calloc(1, sizeof(*ctx));
+    if (!ctx) return NULL;
+    if (storage_dir) {
+        ctx->storage_dir = strdup(storage_dir); 
+        if (!ctx->storage_dir) {
+            free(ctx);
+            return NULL;
+        }
+    } else {
+        ctx->storage_dir = NULL;
+    }
+
+    return ctx;
+}
+
+void tpm_sim_destroy(tpm_sim_ctx *ctx)
+{
+    if (!ctx) return;
+    if (ctx->storage_dir) free(ctx->storage_dir);
+    /* wipe/zero any sensitive data when you later add it */
+    free(ctx);
 }

@@ -47,8 +47,37 @@ typedef uint32_t TPM_HANDLE;
 #define TPM_CC_Hash             (TPM_CC) 0x0000017D
 #define TPM_CC_EncryptDecrypt2  (TPM_CC) 0x00000193
 #define TPM_CC_LAST             (TPM_CC) 0x0000019F
+// Visible in boot-up sequence.
+#define TPM_CC_GetCapability        (TPM_CC) 0x0000017A
+#define TPM_CC_HierarchyControl     (TPM_CC) 0x00000121
+#define TPM_CC_StirRandom           (TPM_CC) 0x00000146
+#define TPM_CC_HierarchyChangeAuth  (TPM_CC) 0x00000129
 
-#define TPM_PT_MAX_DIGEST 512
+// #define TPM_PT_MAX_DIGEST 64 // E: If this is the value of the max digest its being inserted in the get capability command.
+// From Section 6.13 TPM_PT of Part 2.
+#define PT_GROUP                    0x00000100
+#define PT_FIXED                    PT_GROUP * 1
+#define TPM_PT_FAMILY_INDICATOR     PT_FIXED + 0
+#define TPM_PT_LEVEL                PT_FIXED + 1
+#define TPM_PT_REVISION             PT_FIXED + 2
+#define TPM_PT_DAY_OF_YEAR          PT_FIXED + 3
+#define TPM_PT_YEAR                 PT_FIXED + 4
+#define TPM_PT_MANUFACTURER         PT_FIXED + 5
+#define TPM_PT_VENDOR_STRING_1      PT_FIXED + 6
+#define TPM_PT_VENDOR_STRING_2      PT_FIXED + 7
+#define TPM_PT_VENDOR_STRING_3      PT_FIXED + 8
+#define TPM_PT_VENDOR_STRING_4      PT_FIXED + 9
+#define TPM_PT_VENDOR_TPM_TYPE      PT_FIXED + 10
+#define TPM_PT_FIRMWARE_VERSION_1   PT_FIXED + 11
+#define TPM_PT_FIRMWARE_VERSION_2   PT_FIXED + 12
+#define TPM_PT_MAX_DIGEST           PT_FIXED + 32
+#define TPM_PT_TOTAL_COMMANDS       PT_FIXED + 41
+
+#define TPM_CAP_COMMANDS            0x00000002
+#define TPM_CAP_PCRS                0x00000005
+#define TPM_CAP_TPM_PROPERTIES      0x00000006
+
+#define SUCCESS 1
 
 // From Section 16.3 of Part 1.
 #define TPM_HANDLE_MAX 7 //But currently there is no command uses more than three.
