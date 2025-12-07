@@ -1,10 +1,14 @@
 #include "tpm_sim.h"
-#include "tpm_definitions.h"
+#include "hw/tpm/sim-core/tpm_definitions.h"
 #include "tpm_commands.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <openssl/rsa.h>
+#include <openssl/pem.h> 
+#include <openssl/bn.h>
+
 
 /*
 5.2 Command Header Validation
@@ -33,26 +37,32 @@ TODO: 5.3-5.7 all needs to be analyzed and implemented if needed.
 int tpm_sim_execute(tpm_sim_ctx *ctx,
                     const uint8_t *cmd_buf, size_t cmd_len,
                     uint8_t **resp_buf, size_t *resp_len) {
-    *resp_len = TPM_RESPONSE_HEADER_SIZE; //Default, overwrite if needed.
-    command command;
-    command.commandData = cmd_buf;
-    int result = SUCCESS; // I: shouldn't `result` be a TPM_RC? a response code?
-    if (parse_command_header(cmd_buf, cmd_len, &command) != SUCCESS) { // check if the header was parsed correctly
+    printf("Debug, execute beginning\n");
+    command command = {0};
+    command.commandData = (uint8_t *) cmd_buf;
+
+    TPM_RC result = TPM_RC_SUCCESS; // S: result turned to TPM_RC from int
+    if (parse_command_header((uint8_t *)cmd_buf, cmd_len, &command) != SUCCESS) { // check if the header was parsed correctly
         printf("Problem with parsing the command header!");
         result = TPM_RC_INSUFFICIENT;
+        goto build_error;
     }
-    else if (check_tag(command.tag) != SUCCESS) { // check if the tag is correct
+    if (check_tag(command.tag) != SUCCESS) { // check if the tag is correct
         printf("Bad command tag!");
         result = TPM_RC_BAD_TAG;
+        goto build_error;
     }
-    else if (command.commandSize != cmd_len) { // check if the command size matches the actual length
+    if (command.commandSize != cmd_len) { // check if the command size matches the actual length
         printf("Command size mismatch!");
         result = TPM_RC_COMMAND_SIZE;
+        goto build_error;
     }
-    else if (parse_command_handles(cmd_buf, cmd_len, &command) != SUCCESS) { // check if handles were parsed correctly
+    if (parse_command_handles((uint8_t *)cmd_buf, cmd_len, &command) != SUCCESS) { // check if handles were parsed correctly
         printf("Problem with parsing the command handles!");
         result = TPM_RC_INSUFFICIENT;
+        goto build_error;
     }
+
 
     // TODO: Parse sessions; check auth session size and command size and return TPM_RC_SIZE if not legit.
 
@@ -61,38 +71,71 @@ int tpm_sim_execute(tpm_sim_ctx *ctx,
     // TODO: Check the CommandCode and implement handlers for the functionalities.
 
     // if every check passed, execute the command.
-    if (result == SUCCESS) {
-        // dispatch to the command handler based on commandCode
-        switch (command.commandCode) {
-            case TPM_CC_GetRandom:
-                result = tpm_cc_getrandom(&command, resp_buf, resp_len);
-                break;
 
-            //These four added for passing the boot sequence (self-test)
-            case TPM_CC_SelfTest:
-                // Section 10.2 TPM2_SelfTest from Part3
-                // If fullTest is NO, and all functions have been tested, the TPM shall return TPM_RC_SUCCESS.
-                result = TPM_RC_SUCCESS;
-                break;
-            case TPM_CC_GetCapability:
-                result = tpm_cc_getcapability(&command, resp_buf, resp_len);
-                break;
-            case TPM_CC_HierarchyControl:
-                result = TPM_RC_SUCCESS;
-                break;
-            case TPM_CC_StirRandom:
-                result = TPM_RC_SUCCESS;
-                break;
-            case TPM_CC_HierarchyChangeAuth:
-                result = TPM_RC_SUCCESS;
-                break;
+    *resp_buf = NULL; // initialize response buffer to NULL
+    *resp_len = 0;    // initialize response length to 0
 
-            default: // return TPM_RC_COMMAND_CODE if command is not implemented
-                printf("Command not implemented!");
-                result = TPM_RC_COMMAND_CODE;
-                break;
+
+    switch (command.commandCode) {
+        case TPM_CC_GetRandom:
+            result = tpm_cc_getrandom(&command, resp_buf, resp_len);
+            break;
+        case TPM_CC_Startup:
+            result = tpm_cc_startup(ctx, &command, resp_buf, resp_len); //S: added for passing boot-up sequence
+            break;
+        case TPM_CC_CreatePrimary:
+            result = tpm_cc_createprimary(ctx, &command, resp_buf, resp_len); //S: added for testing createprimary command
+            break;
+        case TPM_CC_Shutdown:
+            result = tpm_cc_shutdown(ctx, &command, resp_buf, resp_len); //S: added for passing boot-up sequence
+            break;
+        //These four added for passing the boot sequence (self-test)
+        case TPM_CC_SelfTest:
+            result = TPM_RC_SUCCESS;
+            break;
+        case TPM_CC_GetCapability:
+            result = TPM_RC_SUCCESS;
+            break;
+        case TPM_CC_HierarchyControl:
+            result = TPM_RC_SUCCESS;
+            break;
+        case TPM_CC_StirRandom:
+            result = TPM_RC_SUCCESS;
+            break;
+        case TPM_CC_HierarchyChangeAuth:
+            result = TPM_RC_SUCCESS;
+            break;
+        default: // return TPM_RC_COMMAND_CODE if command is not implemented
+            printf("Command not implemented!");
+            result = TPM_RC_COMMAND_CODE;
+            break;
         }
-    }
+
+    build_error:
+        if(result != TPM_RC_SUCCESS){ //S: for now, for errors, return just 10 bytre header
+            printf("Building error response, code: 0x%X\n", result);
+            if (!resp_buf) {
+                *resp_buf = malloc(TPM_RESPONSE_HEADER_SIZE); 
+                if (!*resp_buf) return -1;
+            }
+            *resp_len = TPM_RESPONSE_HEADER_SIZE;
+            
+            response_header header = build_response_header(&command, (TPM_RC) result);
+            memcpy(*resp_buf, &header, sizeof(response_header)); // write response header
+        }
+        else {
+            printf("Debug, execute returned\n");
+            if (!*resp_buf) {
+                *resp_buf = malloc(TPM_RESPONSE_HEADER_SIZE); 
+                if (!*resp_buf) return -1;
+                *resp_len = TPM_RESPONSE_HEADER_SIZE;
+            }
+
+            response_header header = build_response_header(&command, (TPM_RC) result);
+            memcpy(*resp_buf, &header, sizeof(response_header)); // write response header
+
+        }
+
 
     // Allocate response buffer if not already allocated.
     if (*resp_buf == NULL) {
@@ -230,6 +273,42 @@ uint32_t marshal_response_header(uint8_t *buf, size_t buf_len, command *command,
     return response_size;
 }
 
+//Helpers
+static tpm_sim_key *sim_alloc_key_slot(tpm_sim_ctx *ctx) {
+    for (int i=0; i < TPM_SIM_MAX_KEYS; i++) {
+        if (!ctx->keys[i].in_use) {
+            memset(&ctx->keys[i], 0, sizeof(tpm_sim_key));
+            ctx->keys[i].in_use = true;
+            ctx->keys[i].handle = ctx->next_handle++;
+            return &ctx->keys[i];
+        }
+    }
+    return NULL; // no free slots
+}
+
+static tpm_sim_key *sim_find_key_slot(tpm_sim_ctx *ctx, TPM_HANDLE handle) {
+    for (int i=0; i < TPM_SIM_MAX_KEYS; i++) {
+        if (ctx->keys[i].in_use && ctx->keys[i].handle == handle) {
+            return &ctx->keys[i];
+        }
+    }
+    return NULL; // not found
+}
+
+int unmarshal_TPM2B(const uint8_t *buf, size_t len, size_t *offset, TPM2B_GENERIC *out) {
+    if (*offset + 2 > len) return 0;
+    out->size = (uint16_t)buf[*offset] << 8 | (uint16_t)buf[*offset + 1];
+    *offset += 2;
+
+    if (*offset + out->size > len || out->size > sizeof(out->buffer)) {
+        return 0;
+    }
+    memcpy(out->buffer, buf + *offset, out->size);
+    *offset += out->size;
+    return 1;
+}
+
+
 
 //allocating memory for storing context(state), keys, storage dir etc. 
 //being called by tpm_inproc backend. (backend/tpm/tpm_inproc)
@@ -256,4 +335,46 @@ void tpm_sim_destroy(tpm_sim_ctx *ctx)
     if (ctx->storage_dir) free(ctx->storage_dir);
     /* wipe/zero any sensitive data when you later add it */
     free(ctx);
+}
+
+TPM_RC sim_generate_primary_rsa(tpm_sim_ctx *ctx, TPMI_RH_HIERARCHY hierarchy, tpm_sim_key **out_key) {
+    tpm_sim_key *slot = sim_alloc_key_slot(ctx);
+    if (!slot) {
+        return TPM_RC_INSUFFICIENT;
+    }
+
+    // Generate RSA key using OpenSSL
+    EVP_PKEY *pkey = EVP_PKEY_new();
+    if (!pkey) {
+        slot->in_use = false;
+        return TPM_RC_FAILURE; 
+    }
+
+    RSA *rsa = RSA_new();
+    BIGNUM *e = BN_new();
+    if(!rsa || !e) {
+        if (rsa) RSA_free(rsa);
+        if (e) BN_free(e);
+        EVP_PKEY_free(pkey);
+        slot->in_use = false;
+        return TPM_RC_FAILURE;
+    }
+
+    if (!BN_set_word(e, RSA_F4) || 
+        !RSA_generate_key_ex(rsa, 2048, e, NULL) ||
+        !EVP_PKEY_assign_RSA(pkey, rsa)) {
+        RSA_free(rsa);
+        BN_free(e);
+        EVP_PKEY_free(pkey);
+        slot->in_use = false;
+        return TPM_RC_FAILURE;
+    }
+    BN_free(e); //rsa is now owned by pkey
+
+    slot->pkey = pkey;
+    slot->hierarchy = hierarchy;
+    slot->persistent = true; // Primary keys are persistent by default
+
+    if (out_key) *out_key = slot; //later save PEM to disk if ctx->storage_dir is set.
+    return TPM_RC_SUCCESS;
 }

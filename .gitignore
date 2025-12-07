@@ -1,1 +1,4 @@
 qemu/build/
+jammy-server-cloudimg-amd64.img
+seed.img
+user-data

@@ -1,7 +1,11 @@
 #ifndef TPM_DEFINITIONS_H
 #define TPM_DEFINITIONS_H
 
+#include "qemu/osdep.h"
 #include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
 
 typedef uint16_t TPMI_ST_COMMAND_TAG;
 typedef uint32_t TPM_CC;
@@ -9,6 +13,20 @@ typedef uint32_t TPM_RC;
 
 // From Table 34 and 35 of Part 2.
 typedef uint32_t TPM_HANDLE;
+
+// From Table 36 of Part 2.
+typedef uint32_t TPMI_RH_HIERARCHY;
+
+//From Table 36 of Part 2.
+#define TPM_RH_OWNER        ((TPMI_RH_HIERARCHY) 0x40000001)
+#define TPM_RH_NULL         ((TPMI_RH_HIERARCHY) 0x40000007)
+
+//Simple simulator limits
+#define TPM_SIM_MAX_KEYS 16
+#define TPM_SIM_FIRST_HANDLE ((TPM_HANDLE) 0x81000001)
+
+#define TPM_SU_CLEAR ((uint16_t)0x0000)
+#define TPM_SU_STATE ((uint16_t)0x0001)
 
 #define TPM_RESPONSE_HEADER_SIZE (sizeof(TPMI_ST_COMMAND_TAG) + sizeof(uint32_t) + sizeof(TPM_RC))
 
@@ -25,6 +43,9 @@ typedef uint32_t TPM_HANDLE;
 #define TPM_RC_COMMAND_CODE (TPM_RC) (RC_VER1 + 0x043)
 #define RC_FMT1             (TPM_RC) (0x080)
 #define TPM_RC_INSUFFICIENT (TPM_RC) (RC_FMT1 + 0x01A)
+#define TPM_RC_VALUE        (TPM_RC) (RC_FMT1 + 0x004) 
+#define TPM_RC_HIERARCHY    (TPM_RC) (RC_FMT1 + 0x005)  
+#define TPM_RC_INITIALIZE   (TPM_RC) (RC_VER1 + 0x000)
 
 #define TPM_NUMBER_OF_CC    130
 
@@ -67,7 +88,7 @@ typedef uint32_t TPM_HANDLE;
 #define TPM_PT_VENDOR_TPM_TYPE      PT_FIXED + 10
 #define TPM_PT_FIRMWARE_VERSION_1   PT_FIXED + 11
 #define TPM_PT_FIRMWARE_VERSION_2   PT_FIXED + 12
-#define TPM_PT_MAX_DIGEST           PT_FIXED + 32
+#define TPM_PT_MAX_DIGEST           PT_FIXED + 32 //S: should be 64???? is it??
 #define TPM_PT_TOTAL_COMMANDS       PT_FIXED + 41
 
 #define TPM_CAP_COMMANDS            0x00000002
@@ -81,5 +102,16 @@ typedef uint32_t TPM_HANDLE;
 
 // From Table 14 of Part 1.
 #define TPM_HEADER_SIZE 10
+
+typedef struct TPM2B_GENERIC {
+    uint16_t size;
+    uint8_t  buffer[2048];   
+} TPM2B_GENERIC;
+
+// unmarshal_TPM2B 
+int unmarshal_TPM2B(const uint8_t *buf, size_t len, size_t *offset, TPM2B_GENERIC *out);
+
+typedef struct command command;
+typedef struct response_header response_header;
 
 #endif /* TPM_DEFINITIONS_H */

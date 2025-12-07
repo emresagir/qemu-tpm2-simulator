@@ -24,13 +24,13 @@ cloud-localds seed.img user-data
 
 
 # Boot directly (no installation!)
-~/AllProjects/group5-TPM/qemu/build/qemu-system-x86_64 \
+~/group5-TPM/qemu/build/qemu-system-x86_64 \
   -m 2048 \
   -drive file=jammy-server-cloudimg-amd64.img,if=virtio \
   -drive file=seed.img,if=virtio,format=raw \
   -nographic \
   -tpmdev type=inproc,id=mytpm,path=/tmp/tpm-state \
-  -device tpm-tis,tpmdev=mytpm
+  -device tpm-crb,tpmdev=mytpm
   
 # Login: username=ubuntu, password=ubuntu
 
@@ -41,7 +41,7 @@ cloud-localds seed.img user-data
 -------------------------------------------------
 
 # Use system QEMU (has networking) but won't have your TPM backend
-qemu-system-x86_64 \
+~/group5-TPM/qemu/build/qemu-system-x86_64 \
   -m 2048 \
   -drive file=jammy-server-cloudimg-amd64.img,if=virtio \
   -drive file=seed.img,if=virtio,format=raw \
@@ -58,12 +58,12 @@ sudo poweroff
 
 ----------------------------------------------------
 
-~/AllProjects/group5-TPM/qemu/build/qemu-system-x86_64 \
+~/group5-TPM/qemu/build/qemu-system-x86_64 \
   -m 2048 \
   -drive file=jammy-server-cloudimg-amd64.img,if=virtio \
   -nographic \
   -tpmdev type=inproc,id=mytpm,path=/tmp/tpm-state \
-  -device tpm-tis,tpmdev=mytpm
+  -device tpm-crb,tpmdev=mytpm
  
  
 # Login and test
