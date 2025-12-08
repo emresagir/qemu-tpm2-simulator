@@ -30,7 +30,7 @@ cloud-localds seed.img user-data
   -drive file=seed.img,if=virtio,format=raw \
   -nographic \
   -tpmdev type=inproc,id=mytpm,path=/tmp/tpm-state \
-  -device tpm-crb,tpmdev=mytpm
+  -device tpm-tis,tpmdev=mytpm
   
 # Login: username=ubuntu, password=ubuntu
 
@@ -63,7 +63,7 @@ sudo poweroff
   -drive file=jammy-server-cloudimg-amd64.img,if=virtio \
   -nographic \
   -tpmdev type=inproc,id=mytpm,path=/tmp/tpm-state \
-  -device tpm-crb,tpmdev=mytpm
+  -device tpm-tis,tpmdev=mytpm
  
  
 # Login and test

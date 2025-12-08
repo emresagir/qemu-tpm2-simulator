@@ -12,9 +12,6 @@
 
 #define DEBUG 0
 
-typedef struct tpm_sim_ctx tpm_sim_ctx;
-
-
 
 typedef struct command {
     TPMI_ST_COMMAND_TAG tag;

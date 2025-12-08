@@ -38,8 +38,12 @@ typedef uint32_t TPMI_RH_HIERARCHY;
 #define TPM_RC_SUCCESS      (TPM_RC) 0x000
 #define TPM_RC_BAD_TAG      (TPM_RC) 0x01E
 #define RC_VER1             (TPM_RC) 0x100
+#ifndef TPM_RC_FAILURE
 #define TPM_RC_FAILURE      (TPM_RC) (RC_VER1 + 0x001)
+#endif
+#ifndef TPM_RC_COMMAND_SIZE
 #define TPM_RC_COMMAND_SIZE (TPM_RC) (RC_VER1 + 0x042)
+#endif
 #define TPM_RC_COMMAND_CODE (TPM_RC) (RC_VER1 + 0x043)
 #define TPM_RC_NO_RESULTS   (TPM_RC) (RC_VER1 + 0x054)
 #define RC_FMT1             (TPM_RC) (0x080)
@@ -48,7 +52,9 @@ typedef uint32_t TPMI_RH_HIERARCHY;
 #define TPM_RC_HIERARCHY    (TPM_RC) (RC_FMT1 + 0x005)  
 #define TPM_RC_KEY_SIZE     (TPM_RC) (RC_FMT1 + 0x007)
 #define TPM_RC_SIZE         (TPM_RC) (RC_FMT1 + 0x015)
+#ifndef TPM_RC_INSUFFICIENT
 #define TPM_RC_INSUFFICIENT (TPM_RC) (RC_FMT1 + 0x01A)
+#endif
 
 #define TPM_NUMBER_OF_CC    130
 

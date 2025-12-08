@@ -28,6 +28,9 @@ typedef struct tpm_sim_ctx {
     bool                initialized;
     tpm_sim_key         keys[TPM_SIM_MAX_KEYS];
     TPM_HANDLE          next_handle;
+
+    //defining startup_type
+    uint16_t             startup_type;
 } tpm_sim_ctx;
 
 typedef struct response_header {
@@ -46,10 +49,10 @@ void tpm_sim_destroy(tpm_sim_ctx *ctx);
 TPM_RC tpm_sim_execute(tpm_sim_ctx *ctx,
                     const uint8_t *cmd_buf, size_t cmd_len,
                     uint8_t **resp_buf, size_t *resp_len);
-int parse_command_header(uint8_t *cmd_buf, size_t cmd_len, command *command);
-int parse_command_handles(uint8_t *cmd_buf, size_t cmd_len, command *command);
-int check_tag(uint16_t command_tag);
-response_header build_response_header(command *command, TPM_RC result);
+TPM_RC parse_command_header(uint8_t *cmd_buf, size_t cmd_len, command *command);
+TPM_RC parse_command_handles(uint8_t *cmd_buf, size_t cmd_len, command *command);
+TPM_RC check_tag(uint16_t command_tag);
+TPM_RC build_response_header(uint16_t tag, TPM_RC responseCode, uint8_t **resp_buf, size_t *resp_len);
 // size_t build_response_body(command *command, TPM_RC result, uint8_t **response_buffer);
 uint32_t marshal_response_header(uint8_t *buf, size_t buf_len, command *command, size_t resp_len, TPM_RC result);
 

@@ -357,17 +357,46 @@ TPM_RC tpm_cc_startup(tpm_sim_ctx *ctx, command *command, uint8_t **resp_buf, si
         return TPM_RC_COMMAND_SIZE;
     }
 
-    uint8_t *p = command->commandData + TPM_HEADER_SIZE;
-    uint16_t startup_type = (uint16_t) p[0] << 8 | (uint16_t) p[1];
+    uint8_t *p = command->commandData;
+
+    //tag
+    uint16_t tag = (uint16_t) (p[0] << 8 | p[1]);
+    if (tag != TPM_ST_NO_SESSIONS) {
+        return TPM_RC_VALUE;
+    }
+
+    uint8_t *param = p + TPM_HEADER_SIZE;
+    uint16_t startup_type = (uint16_t) param[0] << 8 | param[1];
 
     if (startup_type != TPM_SU_CLEAR && startup_type != TPM_SU_STATE) {
         return TPM_RC_VALUE; //S: use a proper RC from spec, or COMMAND_SIZE????
     }
 
     ctx->initialized = true;
+    ctx->startup_type = startup_type;
 
-    *resp_buf = NULL;
-    *resp_len = 0;
+    *resp_len = 10;
+    *resp_buf = malloc(*resp_len);
+    if (!*resp_buf)
+        return TPM_RC_FAILURE;
+
+    uint8_t *r = *resp_buf;
+
+    r[0] = (uint8_t)(tag >> 8);
+    r[1] = (uint8_t)(tag & 0xFF);
+
+    uint32_t response_size = 10;
+    r[2] = (uint8_t)(response_size >> 24);
+    r[3] = (uint8_t)(response_size >> 16);
+    r[4] = (uint8_t)((response_size >> 8));
+    r[5] = (uint8_t)(response_size & 0xFF);
+
+    uint32_t rc = TPM_RC_SUCCESS;
+    r[6] = (uint8_t)(rc >> 24);
+    r[7] = (uint8_t)(rc >> 16);
+    r[8] = (uint8_t)(rc >> 8);
+    r[9] = (uint8_t)(rc & 0xFF);
+
     return TPM_RC_SUCCESS;
 }
 
@@ -651,7 +680,7 @@ TPM_RC crypto_generate_symmetric_key(TPMT_PUBLIC *public_area, TPMT_SENSITIVE *s
         result = TPM_RC_FAILURE;
     }
     else if (sensitive->sensitive.size == 0) {
-        result = TPM_RC_NO_RESULT;
+        result = TPM_RC_NO_RESULTS;
     }
     else {
         result = TPM_RC_SUCCESS;
