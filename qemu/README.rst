@@ -1,6 +1,10 @@
-===========
-QEMU README
-===========
+=================================
+QEMU IMPLEMENTATION DOCUMENTATION
+=================================
+
+First we wneed to understand what QEMU is and what it does. For that we
+can read the following documentation from the QEMU project:
+https://www.qemu.org/README/
 
 QEMU is a generic and open source machine & userspace emulator and
 virtualizer.
@@ -14,158 +18,71 @@ near native performance for CPUs. When QEMU emulates CPUs directly it is
 capable of running operating systems made for one machine (e.g. an ARMv7
 board) on a different machine (e.g. an x86_64 PC board).
 
-QEMU is also capable of providing userspace API virtualization for Linux
-and BSD kernel interfaces. This allows binaries compiled against one
-architecture ABI (e.g. the Linux PPC64 ABI) to be run on a host using a
-different architecture ABI (e.g. the Linux x86_64 ABI). This does not
-involve any hardware emulation, simply CPU and syscall emulation.
-
-QEMU aims to fit into a variety of use cases. It can be invoked directly
-by users wishing to have full control over its behaviour and settings.
-It also aims to facilitate integration into higher level management
-layers, by providing a stable command line interface and monitor API.
-It is commonly invoked indirectly via the libvirt library when using
-open source applications such as oVirt, OpenStack and virt-manager.
-
 QEMU as a whole is released under the GNU General Public License,
 version 2. For full licensing details, consult the LICENSE file.
 
+OUR IMPLEMENTATION
+=====================
 
-Documentation
-=============
+Now that we understand what QEMU is, we can explain our implementation
+of a TPM 2.0 device in QEMU and how it connects with the rest of the system.
 
-Documentation can be found hosted online at
-`<https://www.qemu.org/documentation/>`_. The documentation for the
-current development version that is available at
-`<https://www.qemu.org/docs/master/>`_ is generated from the ``docs/``
-folder in the source tree, and is built by `Sphinx
-<https://www.sphinx-doc.org/en/master/>`_.
+First, we have here a diagram that shows the architecture followed by our
+implementation:
 
+QEMU Architecture Diagram::
 
-Building
-========
+    +-----------------------+          +-------------------+
+    |   QEMU TPM Device     |<---------|  Host-side Driver |
+    |   (Simulated HW)      |          |    VM OS Driver   |
+    |  • RX/TX FIFO         |          +-------------------+
+    |  • IRQ Signaling      |
+    +-----------------------+
+        A
+        |
+        |
+    +------------------------------+
+    |  TPM Simulator Core (C/C++)  |
+    |                              |
+    |  1. Command Parser           |
+    |  2. State Manager            |
+    |  3. Crypto Module            |
+    |  4. Response Builder         |
+    +------------------------------+
 
-QEMU is multi-platform software intended to be buildable on all modern
-Linux platforms, OS-X, Win32 (via the Mingw64 toolchain) and a variety
-of other UNIX targets. The simple steps to build QEMU are:
+This diagram illustrates the main components of our QEMU TPM 2.0 device 
+implementation. The QEMU TPM Device simulates the hardware interface, including 
+RX/TX for communication and IRQ signaling to notify the host OS of events. 
+While the Simulator Core (main focus of our work) handles the TPM protocol 
+implementation, command calls and responses to the user.
 
+Funtionality
+=================
 
-.. code-block:: shell
+When we receive a command, the header will be read, and the cc (command code) 
+and size will be determined. Using a switch-case structure, the QEMU_TPM_Command_struct 
+will be filled. The response will then be created with a predefined structure and sent 
+to TX for output.
 
-  mkdir build
-  cd build
-  ../configure
-  make
+The path of the command processing can be seen as follows:
 
-Additional information can also be found online via the QEMU website:
+Command flow diagram::
 
-* `<https://wiki.qemu.org/Hosts/Linux>`_
-* `<https://wiki.qemu.org/Hosts/Mac>`_
-* `<https://wiki.qemu.org/Hosts/W32>`_
+    guest OS →(A) → kernel driver → (B) → QEMU device → (C)→ simulator core → (D)→ crypto/persistence
 
+Where:
+    - (A) Guest OS sends command form the user to the kernel driver.
+    - (B) Kernel driver forwards command to QEMU simulated TPM device.
+    - (C) QEMU TPM device processes command and forwards it to the simulator core.
+    - (D) Our simulator core executes command, possibly interacting with crypto/persistence modules.
 
-Submitting patches
-==================
+The main focus of our implementation is on the simulator core (D), where we handle
+the TPM 2.0 command processing, state management, and cryptographic operations.
 
-The QEMU source code is maintained under the GIT version control system.
+References
+=================
 
-.. code-block:: shell
-
-   git clone https://gitlab.com/qemu-project/qemu.git
-
-When submitting patches, one common approach is to use 'git
-format-patch' and/or 'git send-email' to format & send the mail to the
-qemu-devel@nongnu.org mailing list. All patches submitted must contain
-a 'Signed-off-by' line from the author. Patches should follow the
-guidelines set out in the `style section
-<https://www.qemu.org/docs/master/devel/style.html>`_ of
-the Developers Guide.
-
-Additional information on submitting patches can be found online via
-the QEMU website:
-
-* `<https://wiki.qemu.org/Contribute/SubmitAPatch>`_
-* `<https://wiki.qemu.org/Contribute/TrivialPatches>`_
-
-The QEMU website is also maintained under source control.
-
-.. code-block:: shell
-
-  git clone https://gitlab.com/qemu-project/qemu-web.git
-
-* `<https://www.qemu.org/2017/02/04/the-new-qemu-website-is-up/>`_
-
-A 'git-publish' utility was created to make above process less
-cumbersome, and is highly recommended for making regular contributions,
-or even just for sending consecutive patch series revisions. It also
-requires a working 'git send-email' setup, and by default doesn't
-automate everything, so you may want to go through the above steps
-manually for once.
-
-For installation instructions, please go to:
-
-*  `<https://github.com/stefanha/git-publish>`_
-
-The workflow with 'git-publish' is:
-
-.. code-block:: shell
-
-  $ git checkout master -b my-feature
-  $ # work on new commits, add your 'Signed-off-by' lines to each
-  $ git publish
-
-Your patch series will be sent and tagged as my-feature-v1 if you need to refer
-back to it in the future.
-
-Sending v2:
-
-.. code-block:: shell
-
-  $ git checkout my-feature # same topic branch
-  $ # making changes to the commits (using 'git rebase', for example)
-  $ git publish
-
-Your patch series will be sent with 'v2' tag in the subject and the git tip
-will be tagged as my-feature-v2.
-
-Bug reporting
-=============
-
-The QEMU project uses GitLab issues to track bugs. Bugs
-found when running code built from QEMU git or upstream released sources
-should be reported via:
-
-* `<https://gitlab.com/qemu-project/qemu/-/issues>`_
-
-If using QEMU via an operating system vendor pre-built binary package, it
-is preferable to report bugs to the vendor's own bug tracker first. If
-the bug is also known to affect latest upstream code, it can also be
-reported via GitLab.
-
-For additional information on bug reporting consult:
-
-* `<https://wiki.qemu.org/Contribute/ReportABug>`_
-
-
-ChangeLog
-=========
-
-For version history and release notes, please visit
-`<https://wiki.qemu.org/ChangeLog/>`_ or look at the git history for
-more detailed information.
-
-
-Contact
-=======
-
-The QEMU community can be contacted in a number of ways, with the two
-main methods being email and IRC:
-
-* `<mailto:qemu-devel@nongnu.org>`_
-* `<https://lists.nongnu.org/mailman/listinfo/qemu-devel>`_
-* #qemu on irc.oftc.net
-
-Information on additional methods of contacting the community can be
-found online via the QEMU website:
-
-* `<https://wiki.qemu.org/Contribute/StartHere>`_
+We used the following references to guide our implementation:
+    1. TPM 2.0 Specification: (Part 3 Version 1.84) https://trustedcomputinggroup.org/wp-content/uploads/Trusted-Platform-Module-2.0-Library-Part-3-Version-184_pub.pdf
+    2. QEMU Documentation: https://www.qemu.org/docs/master/
+    3. TPM Open Source Implementation: https://github.com/stefanberger/swtpm
