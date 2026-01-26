@@ -30,6 +30,7 @@ To install and run qemu first need to download the tested VM and resize it.
 wget https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.img
 qemu-img resize jammy-server-cloudimg-amd64.img 10G
 ```
+
 When the VM is ready, we need to configure it to boot directly from the image without installing it. For this we run:
 ```bash
 cat > user-data << EOF
@@ -40,7 +41,16 @@ ssh_pwauth: True
 EOF
 cloud-localds seed.img user-data
 ```
-Then we can normally install QEMU with the image or just run the following initiation command inside the QEMU folder.
+
+For the final step to start the VMwe need to build the custom QEMU project to use as the HW of the device, for this we go inside the QEMU folder, we create a build folder and run build from souce:
+```bash
+cd qemu
+mkdir build
+cd build
+make -j$(nproc)
+```
+
+Now that have our custom QEMU in place, we can normally start it with the image or just run the following initiation command inside the QEMU folder.
 ```bash
 ~/your path to the project/group5-TPM/qemu/build/qemu-system-x86_64 \
   -m 2048 \
