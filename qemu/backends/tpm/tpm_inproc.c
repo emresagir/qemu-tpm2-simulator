@@ -1,20 +1,21 @@
 /* backends/tpm/tpm_inproc.c
  *
  * Minimal in-process TPM backend for QEMU.
- * 
+ *
  * For quick testing: use -tpmdev type=emulator,id=mytpm -device tpm-tis,tpmdev=mytpm
  *
- * 
+ *
  */
 
 #include "qemu/osdep.h"
 #include "qemu/error-report.h"
 #include "qemu/module.h"
 #include "sysemu/tpm_backend.h"
+#include "sysemu/tpm_util.h"
 #include "tpm_int.h"
 #include "qom/object.h"
 
-#include "../hw/tpm/sim-core/tpm_sim.h" 
+#include "../hw/tpm/sim-core/tpm_sim.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -36,7 +37,7 @@ static TPMBackend *tpm_inproc_create(QemuOpts *opts)
     TPMInprocState *s = TPM_INPROC(obj);
     const char *p;
 
-    p = qemu_opt_get(opts, "path"); 
+    p = qemu_opt_get(opts, "path");
     if (p) {
         s->storage_dir = g_strdup(p);
     } else {
@@ -92,7 +93,7 @@ static void tpm_inproc_handle_request(TPMBackend *tb, TPMBackendCmd *cmd, Error 
             tag, cmdSize, commandCode);
     #endif
     }
-    
+
     r = tpm_sim_execute(s->sim, cmd->in, cmd->in_len, &resp, &resp_len);
 
     if (r != TPM_RC_SUCCESS || resp == NULL) { // r check might need to be changed to TPM_RC_SUCCESS
@@ -134,14 +135,14 @@ static TpmTypeOptions *tpm_inproc_get_tpm_options(TPMBackend *tb)
 static const QemuOptDesc tpm_inproc_cmdline_opts[] = {
     TPM_STANDARD_CMDLINE_OPTS,
 
-    { 
-        .name = "id", 
-        .type = QEMU_OPT_STRING, 
+    {
+        .name = "id",
+        .type = QEMU_OPT_STRING,
         .help = "TPM backend id",
     },
-    { 
-        .name = "path", 
-        .type = QEMU_OPT_STRING, 
+    {
+        .name = "path",
+        .type = QEMU_OPT_STRING,
         .help = "Storage directory",
     },
     {
