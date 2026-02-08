@@ -2,9 +2,11 @@
 #include "tpm_definitions.h"
 #include <stdlib.h>
 #include <stdint.h>
+#include <string.h>
 #include <openssl/rand.h>
 #include <openssl/crypto.h>
 #include <openssl/sha.h>
+#include <openssl/hmac.h>
 
 /* Table indexed by command code - TPM_CC_FIRST. Stores command descriptions, including number of handles, type of inputs, type of outputs, etc. */
 command_descriptor command_descriptors[TPM_NUMBER_OF_CC] = {
@@ -104,8 +106,8 @@ TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_l
     #endif
 
     // Response of TPM_CAP_TPM_PROPERTIES,
-    // moreData (0/1 = no more data / more data) | 4 byte capability | 4 byte count (N=1 for now) | 4 byte property/ID | 4 byte value 
-    if(capability == TPM_CAP_TPM_PROPERTIES) 
+    // moreData (0/1 = no more data / more data) | 4 byte capability | 4 byte count (N=1 for now) | 4 byte property/ID | 4 byte value
+    if(capability == TPM_CAP_TPM_PROPERTIES)
     {
         // Properties will be used by capabilities.
         // NEEDS TO BE IN ORDER
@@ -124,7 +126,7 @@ TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_l
             { TPM_PT_FIRMWARE_VERSION_1,    0x00010000 },
             { TPM_PT_FIRMWARE_VERSION_2,    0x00000001 },
             { TPM_PT_MAX_DIGEST,            0x00000040 }, //64? ( Need to check with igor, I guess he wrote this in the header file.)
-            { TPM_PT_TOTAL_COMMANDS,        0x00000006 }, // Number of commands implemented, only this one is needed for boot up. 
+            { TPM_PT_TOTAL_COMMANDS,        0x00000008 }, // Number of commands implemented, only this one is needed for boot up.
         };
         const size_t NUM_FIXED = sizeof(fixed_props) / sizeof(fixed_props[0]);
 
@@ -135,7 +137,7 @@ TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_l
             memset(*resp_buf, 0, 4096);
         }
 
-        // find first implemented property whose code >= given property in the command. 
+        // find first implemented property whose code >= given property in the command.
         // "If the property selects an unimplemented property, the next higher implemented property is returned."
         // From section 30.2.1 of Part 3.
         uint32_t start = 0;
@@ -204,9 +206,11 @@ TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_l
             /* start with the standard lowest CC (TPM_CC_FIRST = 0x0000011F) */
             TPM_CC_FIRST, /* 0x0000011F */
             TPM_CC_HierarchyChangeAuth,
-            TPM_CC_SelfTest,                
-            TPM_CC_Startup,                 
-            TPM_CC_GetCapability,           
+            TPM_CC_CreatePrimary,
+            TPM_CC_SelfTest,
+            TPM_CC_Startup,
+            TPM_CC_StartAuthSession,
+            TPM_CC_GetCapability,
             TPM_CC_GetRandom,
             /* Add more implemented commands here in ascending order */
         };
@@ -280,7 +284,7 @@ TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_l
         printf("\n");
         #endif
 
-        return TPM_RC_SUCCESS;        
+        return TPM_RC_SUCCESS;
 
     }
 
@@ -374,6 +378,349 @@ uint16_t bits_to_bytes(uint16_t bits) {
     return (bits + 7) >> 3;
 }
 
+
+TPM_RC tpm_cc_startauthsession(command *command, uint8_t **resp_buf, size_t *resp_len)
+{
+    static uint32_t next_session_handle = 0x02000000;
+    size_t resp_size = 38;
+
+    uint8_t *response_buffer = (uint8_t*) malloc(TPM_RESPONSE_HEADER_SIZE + resp_size);
+    if (!response_buffer) {
+        return TPM_RC_FAILURE;
+    }
+
+    response_buffer += TPM_RESPONSE_HEADER_SIZE; // skip response header; it will be filled later
+
+    response_buffer[0] = (uint8_t) ((next_session_handle >> 24) & 0xFF);
+    response_buffer[1] = (uint8_t) ((next_session_handle >> 16) & 0xFF);
+    response_buffer[2] = (uint8_t) ((next_session_handle >> 8) & 0xFF);
+    response_buffer[3] = (uint8_t) (next_session_handle & 0xFF);
+
+    response_buffer[4] = (uint8_t) ((SHA256_DIGEST_SIZE >> 8) & 0xFF);
+    response_buffer[5] = (uint8_t) (SHA256_DIGEST_SIZE & 0xFF);
+
+    memset(response_buffer + 6, 0, SHA256_DIGEST_SIZE);
+
+    *resp_buf = response_buffer - TPM_RESPONSE_HEADER_SIZE;
+    *resp_len = TPM_RESPONSE_HEADER_SIZE + resp_size;
+
+    return TPM_RC_SUCCESS;
+}
+
+TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_len)
+{
+    SHA256_CTX ctx;
+
+    TPM_HANDLE object_handle;
+    OBJECT* new_object = allocate_object(&object_handle);
+    new_object->public_area.parameters.key_bits = 256;
+    new_object->public_area.type = TPM_ALG_SYMCIPHER;
+    new_object->public_area.name_algo = TPM_ALG_SHA256;
+
+    // unmarshal handle
+    uint8_t *cmd_data = command->commandData;
+
+    cmd_data += TPM_HEADER_SIZE;
+    cmd_data += command->handleNum*4;
+    uint32_t owner_handle = (uint32_t) cmd_data[0] << 24
+                            | (uint32_t) cmd_data[1] << 16
+                            | (uint32_t) cmd_data[2] << 8
+                            | (uint32_t) cmd_data[3];
+
+    cmd_data += 12;
+    uint16_t nonce_req_size = (uint16_t) cmd_data[0] << 8
+                            | (uint16_t) cmd_data[1];
+    cmd_data += 2;
+    uint8_t *nonce_req = (uint8_t*) malloc(nonce_req_size);
+    for (int i = 0; i < nonce_req_size; i++) {
+        nonce_req[i] = (uint8_t) cmd_data[i];
+    }
+    cmd_data += nonce_req_size;
+
+    uint8_t session_attr_req = 0x01; // (uint8_t) cmd_data[0];
+    cmd_data += 1;
+
+    uint16_t hmac_req_size = (uint16_t) cmd_data[0] << 8
+                            | (uint16_t) cmd_data[1];
+
+    uint8_t *hmac_req = (uint8_t*) malloc(hmac_req_size);
+    for (int i = 0; i < hmac_req_size; i++) {
+        hmac_req[i] = (uint8_t) cmd_data[i];
+    }
+    cmd_data += hmac_req_size;
+
+    TPM_RC result = crypto_create_symmetric_object(new_object);
+
+    // create parameter area size field
+    uint32_t param_area_size = 2 + 50 + 2 + 47 + 2 + 32 + 8 + 32 + 2 + 34;
+
+    size_t payload_size = 8 + param_area_size + 69; // as seen at the end of the function
+    size_t response_size = TPM_RESPONSE_HEADER_SIZE + payload_size;
+    uint8_t *response_buffer = (uint8_t*) malloc(response_size);
+    if (!response_buffer) {
+        return TPM_RC_FAILURE;
+    }
+
+    uint8_t *base_response_buffer = response_buffer;
+    response_buffer += TPM_RESPONSE_HEADER_SIZE; // skip response header; it will be filled later
+
+    // create generated handle
+    TPM_HANDLE generated_handle = (TPM_HANDLE_INIT + num_objects - 1);
+
+    // create out_public
+    TPM2B_PUBLIC out_public;
+    out_public.size = 18 + 32; // should be 18 bytes + 32 bytes from unique digest
+    out_public.public_area.type = TPM_ALG_SYMCIPHER;
+    out_public.public_area.name_algo = TPM_ALG_SHA256;
+    out_public.public_area.object_attr = 0x00060032; // fixedTPM, fixedParent, sensitiveDataOrigin, decrypt, restricted
+    out_public.public_area.auth_policy.size = 0;
+    out_public.public_area.parameters.algorithm = TPM_ALG_AES;
+    out_public.public_area.parameters.key_bits = 256;
+    out_public.public_area.parameters.mode = TPM_ALG_CFB;
+    out_public.public_area.unique.size = 32;
+    memset(out_public.public_area.unique.buffer, 0, 32);
+
+    // create creation_data
+    TPM2B_CREATION_DATA creation_data;
+    creation_data.size = 47;
+    creation_data.creation_data.pcr_select_count = 0;
+    creation_data.creation_data.pcr_digest.size = 32;
+    memset(creation_data.creation_data.pcr_digest.buffer, 0, 32);
+    creation_data.creation_data.locality = 1;
+    creation_data.creation_data.parent_name_alg = TPM_ALG_NULL;
+    creation_data.creation_data.parent_name.size = 0;
+    creation_data.creation_data.parent_qualified_name.size = 0;
+    creation_data.creation_data.outside_info_size = 0;
+
+    // create creation_hash
+    TPM2B_DIGEST creation_hash;
+    creation_hash.size = 32;
+    memset(creation_hash.buffer, 0, 32);
+
+    // create creation_ticket
+    TPMT_TK_CREATION creation_ticket;
+    creation_ticket.tag = TPM_ST_CREATION;
+    creation_ticket.hierarchy = TPM_RH_OWNER;
+    creation_ticket.digest.size = 32;
+    // keep random uninitialized digest
+
+    // create name (later hashed)
+    TPM2B_NAME name_struct;
+    name_struct.size = SHA256_DIGEST_SIZE + 2;
+    name_struct.name = (uint8_t*) malloc(name_struct.size);
+    name_struct.name[0] = (uint8_t) ((TPM_ALG_SHA256 >> 8) & 0xFF);
+    name_struct.name[1] = (uint8_t) (TPM_ALG_SHA256 & 0xFF);
+
+    // create session area
+    TPMS_AUTH_RESPONSE auth;
+    auth.nonce.size = SHA256_DIGEST_SIZE;
+    RAND_bytes(auth.nonce.buffer, 32);
+    auth.session_attributes = session_attr_req;
+    auth.hmac.size = SHA256_DIGEST_SIZE; // hmac is defined later
+
+    // fill in response buffer
+    response_buffer[0] = (uint8_t) ((generated_handle >> 24) & 0xFF);
+    response_buffer[1] = (uint8_t) ((generated_handle >> 16) & 0xFF);
+    response_buffer[2] = (uint8_t) ((generated_handle >> 8) & 0xFF);
+    response_buffer[3] = (uint8_t) (generated_handle & 0xFF);
+
+    response_buffer[4] = (uint8_t) ((param_area_size >> 24) & 0xFF);
+    response_buffer[5] = (uint8_t) ((param_area_size >> 16) & 0xFF);
+    response_buffer[6] = (uint8_t) ((param_area_size >> 8) & 0xFF);
+    response_buffer[7] = (uint8_t) (param_area_size & 0xFF);
+
+    response_buffer[8] = (uint8_t) ((out_public.size >> 8) & 0xFF);
+    response_buffer[9] = (uint8_t) (out_public.size & 0xFF);
+
+    response_buffer[10] = (uint8_t) ((out_public.public_area.type >> 8) & 0xFF);
+    response_buffer[11] = (uint8_t) (out_public.public_area.type & 0xFF);
+
+    response_buffer[12] = (uint8_t) ((out_public.public_area.name_algo >> 8) & 0xFF);
+    response_buffer[13] = (uint8_t) (out_public.public_area.name_algo & 0xFF);
+
+    response_buffer[14] = (uint8_t) ((out_public.public_area.object_attr >> 24) & 0xFF);
+    response_buffer[15] = (uint8_t) ((out_public.public_area.object_attr >> 16) & 0xFF);
+    response_buffer[16] = (uint8_t) ((out_public.public_area.object_attr >> 8) & 0xFF);
+    response_buffer[17] = (uint8_t) (out_public.public_area.object_attr & 0xFF);
+
+    response_buffer[18] = (uint8_t) ((out_public.public_area.auth_policy.size >> 8) & 0xFF);
+    response_buffer[19] = (uint8_t) (out_public.public_area.auth_policy.size & 0xFF);
+
+    response_buffer[20] = (uint8_t) ((out_public.public_area.parameters.algorithm >> 8) & 0xFF);
+    response_buffer[21] = (uint8_t) (out_public.public_area.parameters.algorithm & 0xFF);
+
+    response_buffer[22] = (uint8_t) ((out_public.public_area.parameters.key_bits >> 8) & 0xFF);
+    response_buffer[23] = (uint8_t) (out_public.public_area.parameters.key_bits & 0xFF);
+
+    response_buffer[24] = (uint8_t) ((out_public.public_area.parameters.mode >> 8) & 0xFF);
+    response_buffer[25] = (uint8_t) (out_public.public_area.parameters.mode & 0xFF);
+
+    response_buffer[26] = (uint8_t) ((out_public.public_area.unique.size >> 8) & 0xFF);
+    response_buffer[27] = (uint8_t) (out_public.public_area.unique.size & 0xFF);
+
+    for (int i = 0; i < out_public.public_area.unique.size; i++) {
+        response_buffer[28 + i] = (uint8_t) (out_public.public_area.unique.buffer[i] & 0xFF);
+    }
+
+    response_buffer[60] = (uint8_t) ((creation_data.size >> 8) & 0xFF);
+    response_buffer[61] = (uint8_t) (creation_data.size & 0xFF);
+
+    response_buffer[62] = (uint8_t) ((creation_data.creation_data.pcr_select_count >> 24) & 0xFF);
+    response_buffer[63] = (uint8_t) ((creation_data.creation_data.pcr_select_count >> 16) & 0xFF);
+    response_buffer[64] = (uint8_t) ((creation_data.creation_data.pcr_select_count >> 8) & 0xFF);
+    response_buffer[65] = (uint8_t) (creation_data.creation_data.pcr_select_count & 0xFF);
+
+    response_buffer[66] = (uint8_t) ((creation_data.creation_data.pcr_digest.size >> 8) & 0xFF);
+    response_buffer[67] = (uint8_t) (creation_data.creation_data.pcr_digest.size & 0xFF);
+
+    for (int i = 0; i < SHA256_DIGEST_SIZE; i++) {
+        response_buffer[68 + i] = (uint8_t) (creation_data.creation_data.pcr_digest.buffer[i] & 0xFF);
+    }
+
+    response_buffer[100] = (uint8_t) (creation_data.creation_data.locality & 0xFF);
+
+    response_buffer[101] = (uint8_t) ((creation_data.creation_data.parent_name_alg >> 8) & 0xFF);
+    response_buffer[102] = (uint8_t) (creation_data.creation_data.parent_name_alg & 0xFF);
+
+    response_buffer[103] = (uint8_t) ((creation_data.creation_data.parent_name.size >> 8) & 0xFF);
+    response_buffer[104] = (uint8_t) (creation_data.creation_data.parent_name.size & 0xFF);
+
+    response_buffer[105] = (uint8_t) ((creation_data.creation_data.parent_qualified_name.size >> 8) & 0xFF);
+    response_buffer[106] = (uint8_t) (creation_data.creation_data.parent_qualified_name.size & 0xFF);
+
+    response_buffer[107] = (uint8_t) ((creation_data.creation_data.outside_info_size >> 8) & 0xFF);
+    response_buffer[108] = (uint8_t) (creation_data.creation_data.outside_info_size & 0xFF);
+
+    response_buffer[109] = (uint8_t) ((creation_hash.size >> 8) & 0xFF);
+    response_buffer[110] = (uint8_t) (creation_hash.size & 0xFF);
+
+    for (int i = 0; i < SHA256_DIGEST_SIZE; i++) {
+        response_buffer[111 + i] = (uint8_t) (creation_hash.buffer[i] & 0xFF);
+    }
+
+    response_buffer[143] = (uint8_t) ((creation_ticket.tag >> 8) & 0xFF);
+    response_buffer[144] = (uint8_t) (creation_ticket.tag & 0xFF);
+
+    response_buffer[145] = (uint8_t) ((creation_ticket.hierarchy >> 24) & 0xFF);
+    response_buffer[146] = (uint8_t) ((creation_ticket.hierarchy >> 16) & 0xFF);
+    response_buffer[147] = (uint8_t) ((creation_ticket.hierarchy >> 8) & 0xFF);
+    response_buffer[148] = (uint8_t) (creation_ticket.hierarchy & 0xFF);
+
+    response_buffer[149] = (uint8_t) ((creation_ticket.digest.size >> 8) & 0xFF);
+    response_buffer[150] = (uint8_t) (creation_ticket.digest.size & 0xFF);
+
+    for (int i = 0; i < SHA256_DIGEST_SIZE; i++) {
+        response_buffer[151 + i] = (uint8_t) (creation_ticket.digest.buffer[i] & 0xFF);
+    }
+
+    response_buffer[183] = (uint8_t) ((name_struct.size >> 8) & 0xFF);
+    response_buffer[184] = (uint8_t) (name_struct.size & 0xFF);
+
+    // name = name_algo || SHA256(public_area)
+    SHA256_Init(&ctx);
+    SHA256_Update(&ctx, response_buffer + 10, out_public.size);
+    SHA256_Final(name_struct.name + 2, &ctx);
+
+    for (int i = 0; i < name_struct.size; i++) {
+        response_buffer[185 + i] = (uint8_t) (name_struct.name[i] & 0xFF);
+    }
+
+    // rpHash = SHA256(responseCode || commandCode || responseParameters)
+    size_t rp_buffer_size = param_area_size;
+    uint8_t* rp_buffer = (uint8_t*) malloc(rp_buffer_size);
+    memcpy(rp_buffer, response_buffer + 8, rp_buffer_size); // ignore handle and parameterAreaSize
+
+    uint8_t rp_hash[SHA256_DIGEST_SIZE];
+    uint8_t rp_code[4] = {
+        (uint8_t) (result & 0xFF),
+        (uint8_t) ((result >> 16) & 0xFF),
+        (uint8_t) ((result >> 8) & 0xFF),
+        (uint8_t) (result & 0xFF)
+    };
+    uint8_t cmd_code[4] = {
+        (uint8_t) ((command->commandCode >> 24) & 0xFF),
+        (uint8_t) ((command->commandCode >> 16) & 0xFF),
+        (uint8_t) ((command->commandCode >> 8) & 0xFF),
+        (uint8_t) (command->commandCode & 0xFF)
+    };
+    SHA256_Init(&ctx);
+    SHA256_Update(&ctx, &rp_code, 4);
+    SHA256_Update(&ctx, &cmd_code, 4);
+    SHA256_Update(&ctx, rp_buffer, rp_buffer_size);
+    SHA256_Final(rp_hash, &ctx);
+
+    #if DEBUG == 1
+    printf("DBG: \n");
+    printf("rp_buffer: ");
+    for (int i = 0; i < rp_buffer_size; i++) {
+        if ((i + 1) % 16 == 0) {
+            printf("\n");
+        }
+        printf("%02X ", rp_buffer[i]);
+    }
+    printf("\n");
+
+    printf("rp_hash: ");
+    for (int i = 0; i < SHA256_DIGEST_SIZE; i++) {
+        printf("%02X ", rp_hash[i]);
+    }
+    printf("\n");
+
+    printf("auth.nonce.buffer: ");
+    for (int i = 0; i < SHA256_DIGEST_SIZE; i++) {
+        printf("%02X ", auth.nonce.buffer[i]);
+    }
+    printf("\n");
+
+    printf("nonce_req (%d): ", nonce_req_size);
+    for (int i = 0; i < nonce_req_size; i++) {
+        printf("%02X ", nonce_req[i]);
+    }
+    printf("\n");
+    #endif
+
+    // HMAC_SHA256(sessionKey, rpHash || nonceTPM || nonceRequest || sessionAttributes)
+    // assuming unbounded and unsalted session, with empty HMAC key:
+    HMAC_CTX *hmac_ctx = HMAC_CTX_new();
+    HMAC_Init_ex(hmac_ctx, "", 0, EVP_sha256(), NULL);
+    HMAC_Update(hmac_ctx, rp_hash, SHA256_DIGEST_SIZE);
+    HMAC_Update(hmac_ctx, auth.nonce.buffer, SHA256_DIGEST_SIZE);
+    HMAC_Update(hmac_ctx, nonce_req, nonce_req_size);
+    HMAC_Update(hmac_ctx, &session_attr_req, 1);
+    unsigned int len = 0;
+    HMAC_Final(hmac_ctx, auth.hmac.buffer, &len);  // 32 bytes for SHA256
+    HMAC_CTX_free(hmac_ctx);
+
+    #if DEBUG == 1
+    printf("auth.hmac.buffer (%d): ", len);
+    for (int i = 0; i < len; i++) {
+        printf("%02X ", auth.hmac.buffer[i]);
+    }
+    printf("\n");
+    #endif
+
+    response_buffer[219] = (uint8_t) ((auth.nonce.size >> 8) & 0xFF);
+    response_buffer[220] = (uint8_t) (auth.nonce.size & 0xFF);
+
+    for (int i = 0; i < SHA256_DIGEST_SIZE; i++) {
+        response_buffer[221 + i] = (uint8_t) (auth.nonce.buffer[i] & 0xFF);
+    }
+
+    response_buffer[253] = (uint8_t) (auth.session_attributes & 0xFF);
+
+    response_buffer[254] = (uint8_t) ((auth.hmac.size >> 8) & 0xFF);
+    response_buffer[255] = (uint8_t) (auth.hmac.size & 0xFF);
+
+    for (int i = 0; i < SHA256_DIGEST_SIZE; i++) {
+        response_buffer[256 + i] = (uint8_t) (auth.hmac.buffer[i] & 0xFF);
+    }
+
+    *resp_buf = base_response_buffer;
+    *resp_len = TPM_RESPONSE_HEADER_SIZE + payload_size;
+
+    return result;
+}
+
 TPM_RC crypto_create_symmetric_object(OBJECT *object) {
     TPMT_PUBLIC *public_area = &object->public_area;
     TPMT_SENSITIVE *sensitive = &object->sensitive;
@@ -460,4 +807,9 @@ TPM_RC crypto_compute_symmetric_unique_sha256(TPMT_SENSITIVE *sensitive, uint8_t
     *output_size = SHA256_DIGEST_SIZE;
 
     return TPM_RC_SUCCESS;
+}
+
+OBJECT* allocate_object(TPM_HANDLE *object_handle) {
+    objects[num_objects].occupied = 1;
+    return objects + num_objects++;
 }

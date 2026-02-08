@@ -15,6 +15,7 @@ typedef uint32_t TPM_HANDLE;
 // From Table 23 of Part 2.
 #define TPM_ST_NO_SESSIONS  (TPMI_ST_COMMAND_TAG) 0x8001
 #define TPM_ST_SESSIONS     (TPMI_ST_COMMAND_TAG) 0x8002
+#define TPM_ST_CREATION     (TPMI_ST_COMMAND_TAG) 0x8021
 
 // From Table 20 of Part 2.
 #define TPM_RC_SUCCESS      (TPM_RC) 0x000
@@ -24,7 +25,7 @@ typedef uint32_t TPM_HANDLE;
 #define TPM_RC_COMMAND_SIZE (TPM_RC) (RC_VER1 + 0x042)
 #define TPM_RC_COMMAND_CODE (TPM_RC) (RC_VER1 + 0x043)
 #define TPM_RC_NO_RESULT    (TPM_RC) (RC_VER1 + 0x054)
-#define RC_FMT1             (TPM_RC) (0x080)
+#define RC_FMT1             (TPM_RC) 0x080
 #define TPM_RC_KEY_SIZE     (TPM_RC) (RC_FMT1 + 0x007)
 #define TPM_RC_SIZE         (TPM_RC) (RC_FMT1 + 0x015)
 #define TPM_RC_INSUFFICIENT (TPM_RC) (RC_FMT1 + 0x01A)
@@ -42,6 +43,7 @@ typedef uint32_t TPM_HANDLE;
 #define TPM_CC_HMAC             (TPM_CC) 0x00000155
 #define TPM_CC_Load             (TPM_CC) 0x00000157
 #define TPM_CC_FlushContext     (TPM_CC) 0x00000165
+#define TPM_CC_StartAuthSession (TPM_CC) 0x00000176
 #define TPM_CC_GetCapability    (TPM_CC) 0x0000017A
 #define TPM_CC_GetRandom        (TPM_CC) 0x0000017B
 #define TPM_CC_Hash             (TPM_CC) 0x0000017D
@@ -78,6 +80,10 @@ typedef uint32_t TPM_HANDLE;
 #define TPM_CAP_TPM_PROPERTIES      0x00000006
 
 #define SUCCESS 1
+
+#define TPM_RH_OWNER    (TPM_HANDLE) 0x40000001
+
+#define TPM_HANDLE_INIT 0x81000000
 
 // From Section 16.3 of Part 1.
 #define TPM_HANDLE_MAX 7 //But currently there is no command uses more than three.
@@ -120,6 +126,7 @@ typedef struct {
     TPMU_PUBLIC_PARMS parameters;
     TPMU_PUBLIC_ID unique;
 } TPMT_PUBLIC;
+
 typedef struct {
     TPMI_ALG_PUBLIC sensitive_type;
     TPM2B_AUTH auth_value;
@@ -132,14 +139,53 @@ typedef struct {
     TPMT_PUBLIC public_area;
 } TPM2B_PUBLIC;
 
-typedef struct OBJECT {
+typedef struct {
     TPMT_PUBLIC public_area;
     TPMT_SENSITIVE sensitive;
+    TPM_HANDLE hierarchy;
+    unsigned char occupied;
 } OBJECT;
 
+typedef struct {
+    uint16_t size;
+    uint8_t *name;
+} TPM2B_NAME;
+
+typedef struct {
+    uint32_t pcr_select_count; // assuming 0
+    TPM2B_DIGEST pcr_digest;
+    uint8_t locality;
+    uint16_t parent_name_alg;
+    TPM2B_NAME parent_name;
+    TPM2B_NAME parent_qualified_name;
+    uint16_t outside_info_size; // assuming 0
+} TPMS_CREATION_DATA;
+
+typedef struct {
+    uint16_t size;
+    TPMS_CREATION_DATA creation_data;
+} TPM2B_CREATION_DATA;
+
+typedef struct {
+    TPMI_ST_COMMAND_TAG tag;
+    TPM_HANDLE hierarchy;
+    TPM2B_DIGEST digest;
+} TPMT_TK_CREATION;
+
+typedef TPM2B_DIGEST TPM2B_NONCE;
+typedef TPM2B_DIGEST TPM2B_AUTH;
+typedef struct {
+    TPM2B_NONCE nonce;
+    uint8_t session_attributes;
+    TPM2B_AUTH hmac;
+} TPMS_AUTH_RESPONSE;
+
+#define TPM_ALG_AES         0x0006
 #define TPM_ALG_KEYEDHASH   0x0008
+#define TPM_ALG_NULL        0x0010
 #define TPM_ALG_SHA256      0x000B
 #define TPM_ALG_SYMCIPHER   0x0025
+#define TPM_ALG_CFB         0x0043
 
 #define RADIX_BITS 64
 

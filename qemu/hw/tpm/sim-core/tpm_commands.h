@@ -7,6 +7,8 @@
 
 #define DEBUG 0
 
+extern OBJECT objects[256];
+extern size_t num_objects;
 
 typedef struct command {
     TPMI_ST_COMMAND_TAG tag;
@@ -27,15 +29,17 @@ typedef struct command_descriptor {
 } command_descriptor;
 
 //For properties of getCapability.
-typedef struct tagged_prop { 
-    uint32_t prop_ID; 
-    uint32_t value; 
+typedef struct tagged_prop {
+    uint32_t prop_ID;
+    uint32_t value;
 } tagged_prop;
 
 extern command_descriptor command_descriptors[TPM_NUMBER_OF_CC];
 
 // TPM2_* command handlers
 TPM_RC tpm_cc_getrandom(command *command, uint8_t **resp_buf, size_t *resp_len);
+TPM_RC tpm_cc_startauthsession(command *command, uint8_t **resp_buf, size_t *resp_len);
+TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_len);
 TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_len);
 
 // TPM2_* backend functions; TODO: maybe move to another file
@@ -50,5 +54,7 @@ uint16_t read_be16(const uint8_t *p);
 uint32_t read_be32(const uint8_t *p);
 void write_be16(uint8_t *p, uint16_t v);
 void write_be32(uint8_t *p, uint32_t v);
+
+OBJECT* allocate_object(TPM_HANDLE *object_handle);
 
 #endif /* TPM_COMMANDS_H */

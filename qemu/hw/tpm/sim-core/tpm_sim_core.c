@@ -30,6 +30,9 @@
 TODO: 5.3-5.7 all needs to be analyzed and implemented if needed.
 */
 
+OBJECT objects[256];
+size_t num_objects = 0;
+
 TPM_RC tpm_sim_execute(tpm_sim_ctx *ctx,
                     const uint8_t *cmd_buf, size_t cmd_len,
                     uint8_t **resp_buf, size_t *resp_len) {
@@ -67,7 +70,9 @@ TPM_RC tpm_sim_execute(tpm_sim_ctx *ctx,
             case TPM_CC_GetRandom:
                 result = tpm_cc_getrandom(&command, resp_buf, resp_len);
                 break;
-
+            case TPM_CC_CreatePrimary:
+                result = tpm_cc_createprimary(&command, resp_buf, resp_len);
+                break;
             //These four added for passing the boot sequence (self-test)
             case TPM_CC_SelfTest:
                 // Section 10.2 TPM2_SelfTest from Part3
@@ -86,6 +91,9 @@ TPM_RC tpm_sim_execute(tpm_sim_ctx *ctx,
             case TPM_CC_HierarchyChangeAuth:
                 result = TPM_RC_SUCCESS;
                 break;
+            case TPM_CC_StartAuthSession:
+                result = tpm_cc_startauthsession(&command, resp_buf, resp_len);
+                break;
 
             default: // return TPM_RC_COMMAND_CODE if command is not implemented
                 printf("Command not implemented!");
@@ -96,7 +104,7 @@ TPM_RC tpm_sim_execute(tpm_sim_ctx *ctx,
 
     // Allocate response buffer if not already allocated.
     if (*resp_buf == NULL) {
-        *resp_buf = malloc(4096); 
+        *resp_buf = malloc(4096);
         if (*resp_buf == NULL) {
             printf("Allocation Failed!\n");
             return -1; // allocation failed
@@ -193,10 +201,10 @@ TPM_RC check_tag(uint16_t command_tag) {
 marshal_response_header: writes canonical 10-byte response header into buf.
 Returns number of bytes written or error 0.
 
- Structure : 
+ Structure :
  Tag(2) + ResponseSize(4) + ResponseCode(4)
- 
-When command produces a body, compute response_size = 10 + body_len + (auth area if sessions), 
+
+When command produces a body, compute response_size = 10 + body_len + (auth area if sessions),
 call this function after you set response_size, or modify it to accept response_size as argument.
 */
 uint32_t marshal_response_header(uint8_t *buf, size_t buf_len, command *command, size_t resp_len, TPM_RC result)
@@ -210,7 +218,7 @@ uint32_t marshal_response_header(uint8_t *buf, size_t buf_len, command *command,
     }
 
     uint16_t out_tag;
-    uint32_t response_size = (uint32_t) resp_len; 
+    uint32_t response_size = (uint32_t) resp_len;
     uint32_t response_code = (uint32_t) result;
 
     if (result == TPM_RC_SUCCESS) {
@@ -227,14 +235,14 @@ uint32_t marshal_response_header(uint8_t *buf, size_t buf_len, command *command,
 }
 
 
-//allocating memory for storing context(state), keys, storage dir etc. 
+//allocating memory for storing context(state), keys, storage dir etc.
 //being called by tpm_inproc backend. (backend/tpm/tpm_inproc)
 tpm_sim_ctx *tpm_sim_create(const char *storage_dir)
 {
     tpm_sim_ctx *ctx = calloc(1, sizeof(*ctx));
     if (!ctx) return NULL;
     if (storage_dir) {
-        ctx->storage_dir = strdup(storage_dir); 
+        ctx->storage_dir = strdup(storage_dir);
         if (!ctx->storage_dir) {
             free(ctx);
             return NULL;
