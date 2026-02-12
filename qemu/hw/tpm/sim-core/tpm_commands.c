@@ -411,50 +411,107 @@ TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_l
 {
     SHA256_CTX ctx;
 
-    TPM_HANDLE object_handle;
-    OBJECT* new_object = allocate_object(&object_handle);
-    new_object->public_area.parameters.key_bits = 256;
-    new_object->public_area.type = TPM_ALG_SYMCIPHER;
-    new_object->public_area.name_algo = TPM_ALG_SHA256;
-
-    // unmarshal handle
+    // parse command parameters
+    size_t cmd_off = 0;
     uint8_t *cmd_data = command->commandData;
 
-    cmd_data += TPM_HEADER_SIZE;
-    cmd_data += command->handleNum*4;
-    uint32_t owner_handle = (uint32_t) cmd_data[0] << 24
-                            | (uint32_t) cmd_data[1] << 16
-                            | (uint32_t) cmd_data[2] << 8
-                            | (uint32_t) cmd_data[3];
+    cmd_off += TPM_HEADER_SIZE; // skip header
 
-    cmd_data += 12;
-    uint16_t nonce_req_size = (uint16_t) cmd_data[0] << 8
-                            | (uint16_t) cmd_data[1];
-    cmd_data += 2;
-    uint8_t *nonce_req = (uint8_t*) malloc(nonce_req_size);
-    for (int i = 0; i < nonce_req_size; i++) {
-        nonce_req[i] = (uint8_t) cmd_data[i];
+    uint32_t hierarchy_handle = read_be32(cmd_data + cmd_off);
+    cmd_off += 4;
+
+    uint32_t auth_size = read_be32(cmd_data + cmd_off);
+    cmd_off += 4;
+
+    uint32_t session_handle = read_be32(cmd_data + cmd_off);
+    cmd_off += 4;
+
+    uint16_t nonce_caller_size = read_be16(cmd_data + cmd_off);
+    cmd_off += 2;
+
+    uint8_t *nonce_caller = (uint8_t*) malloc(nonce_caller_size);
+    for (int i = 0; i < nonce_caller_size; i++) {
+        nonce_caller[i] = (uint8_t) (cmd_data + cmd_off)[i];
     }
-    cmd_data += nonce_req_size;
+    cmd_off += nonce_caller_size;
 
-    uint8_t session_attr_req = 0x01; // (uint8_t) cmd_data[0];
-    cmd_data += 1;
+    uint8_t session_attr_req = (uint8_t) (cmd_data + cmd_off)[0];
+    cmd_off += 1;
 
-    uint16_t hmac_req_size = (uint16_t) cmd_data[0] << 8
-                            | (uint16_t) cmd_data[1];
+    uint16_t hmac_req_size = read_be16(cmd_data + cmd_off);
+    cmd_off += 2;
 
     uint8_t *hmac_req = (uint8_t*) malloc(hmac_req_size);
     for (int i = 0; i < hmac_req_size; i++) {
-        hmac_req[i] = (uint8_t) cmd_data[i];
+        hmac_req[i] = (uint8_t) (cmd_data + cmd_off)[i];
     }
-    cmd_data += hmac_req_size;
+    cmd_off += hmac_req_size;
+
+    uint16_t sensitive_req_size = read_be16(cmd_data + cmd_off);
+    cmd_off += 2;
+
+    uint8_t *sensitive_req = (uint8_t*) malloc(sensitive_req_size);
+    for (int i = 0; i < sensitive_req_size; i++) {
+        sensitive_req[i] = (uint8_t) (cmd_data + cmd_off)[i];
+    }
+    cmd_off += sensitive_req_size;
+
+    // parse public_area
+    TPM_HANDLE object_handle;
+    OBJECT* new_object = allocate_object(&object_handle);
+
+    uint16_t public_req_size = read_be16(cmd_data + cmd_off);
+    cmd_off += 2;
+
+    new_object->public_area.type = (TPMI_ALG_PUBLIC) read_be16(cmd_data + cmd_off);
+    cmd_off += 2;
+
+    new_object->public_area.name_algo = (TPMI_ALG_HASH) read_be16(cmd_data + cmd_off);
+    cmd_off += 2;
+
+    new_object->public_area.object_attr = (TPMA_OBJECT) read_be32(cmd_data + cmd_off);
+    cmd_off += 4;
+
+    new_object->public_area.auth_policy.size = read_be16(cmd_data + cmd_off);
+    cmd_off += 2;
+
+    for (int i = 0; i < new_object->public_area.auth_policy.size; i++) {
+        new_object->public_area.auth_policy.buffer[i] = (uint8_t) (cmd_data + cmd_off)[i];
+    }
+    cmd_off += new_object->public_area.auth_policy.size;
+
+    new_object->public_area.parameters.algorithm = (TPMI_ALG_SYM_OBJECT) read_be16(cmd_data + cmd_off);
+    cmd_off += 2;
+
+    new_object->public_area.parameters.key_bits = (TPMU_SYM_KEY_BITS) read_be16(cmd_data + cmd_off);
+    cmd_off += 2;
+
+    new_object->public_area.parameters.mode = (TPMU_SYM_MODE) read_be16(cmd_data + cmd_off);
+    cmd_off += 2;
+
+    #if DEBUG == 1
+    printf("public_area->type: %02X ", new_object->public_area.type >> 8);
+    printf("%02X\n", new_object->public_area.type);
+
+    printf("public_area.name_algo: %02X ", new_object->public_area.name_algo >> 8);
+    printf("%02X\n", new_object->public_area.name_algo);
+
+    printf("public_area.parameters.algorithm: %02X ", new_object->public_area.parameters.algorithm >> 8);
+    printf("%02X\n", new_object->public_area.parameters.algorithm);
+
+    printf("public_area.parameters.key_bits: %02X ", new_object->public_area.parameters.key_bits >> 8);
+    printf("%02X\n", new_object->public_area.parameters.key_bits);
+
+    printf("public_area.parameters.mode: %02X ", new_object->public_area.parameters.mode >> 8);
+    printf("%02X\n", new_object->public_area.parameters.mode);
+    #endif
 
     TPM_RC result = crypto_create_symmetric_object(new_object);
 
-    // create parameter area size field
+    // create parameter area size field -- hardcoded for now
     uint32_t param_area_size = 2 + 50 + 2 + 47 + 2 + 32 + 8 + 32 + 2 + 34;
 
-    size_t payload_size = 8 + param_area_size + 69; // as seen at the end of the function
+    size_t payload_size = 8 + param_area_size + 69; // 8 (handle + parameterAreaSize fields) + params + 69 (authorization fields)
     size_t response_size = TPM_RESPONSE_HEADER_SIZE + payload_size;
     uint8_t *response_buffer = (uint8_t*) malloc(response_size);
     if (!response_buffer) {
@@ -465,20 +522,12 @@ TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_l
     response_buffer += TPM_RESPONSE_HEADER_SIZE; // skip response header; it will be filled later
 
     // create generated handle
-    TPM_HANDLE generated_handle = (TPM_HANDLE_INIT + num_objects - 1);
+    TPM_HANDLE generated_handle = object_handle;
 
     // create out_public
     TPM2B_PUBLIC out_public;
     out_public.size = 18 + 32; // should be 18 bytes + 32 bytes from unique digest
-    out_public.public_area.type = TPM_ALG_SYMCIPHER;
-    out_public.public_area.name_algo = TPM_ALG_SHA256;
-    out_public.public_area.object_attr = 0x00060032; // fixedTPM, fixedParent, sensitiveDataOrigin, decrypt, restricted
-    out_public.public_area.auth_policy.size = 0;
-    out_public.public_area.parameters.algorithm = TPM_ALG_AES;
-    out_public.public_area.parameters.key_bits = 256;
-    out_public.public_area.parameters.mode = TPM_ALG_CFB;
-    out_public.public_area.unique.size = 32;
-    memset(out_public.public_area.unique.buffer, 0, 32);
+    out_public.public_area = new_object->public_area;
 
     // create creation_data
     TPM2B_CREATION_DATA creation_data;
@@ -518,103 +567,99 @@ TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_l
     auth.session_attributes = session_attr_req;
     auth.hmac.size = SHA256_DIGEST_SIZE; // hmac is defined later
 
-    // fill in response buffer
-    response_buffer[0] = (uint8_t) ((generated_handle >> 24) & 0xFF);
-    response_buffer[1] = (uint8_t) ((generated_handle >> 16) & 0xFF);
-    response_buffer[2] = (uint8_t) ((generated_handle >> 8) & 0xFF);
-    response_buffer[3] = (uint8_t) (generated_handle & 0xFF);
+    // fill in response buffe
+    size_t resp_off = 0;
+    write_be32(response_buffer, generated_handle);
+    resp_off += 4;
 
-    response_buffer[4] = (uint8_t) ((param_area_size >> 24) & 0xFF);
-    response_buffer[5] = (uint8_t) ((param_area_size >> 16) & 0xFF);
-    response_buffer[6] = (uint8_t) ((param_area_size >> 8) & 0xFF);
-    response_buffer[7] = (uint8_t) (param_area_size & 0xFF);
+    write_be32(response_buffer + resp_off, param_area_size);
+    resp_off += 4;
 
-    response_buffer[8] = (uint8_t) ((out_public.size >> 8) & 0xFF);
-    response_buffer[9] = (uint8_t) (out_public.size & 0xFF);
+    write_be16(response_buffer + resp_off, out_public.size);
+    resp_off += 2;
 
-    response_buffer[10] = (uint8_t) ((out_public.public_area.type >> 8) & 0xFF);
-    response_buffer[11] = (uint8_t) (out_public.public_area.type & 0xFF);
+    write_be16(response_buffer + resp_off, out_public.public_area.type);
+    resp_off += 2;
 
-    response_buffer[12] = (uint8_t) ((out_public.public_area.name_algo >> 8) & 0xFF);
-    response_buffer[13] = (uint8_t) (out_public.public_area.name_algo & 0xFF);
+    write_be16(response_buffer + resp_off, out_public.public_area.name_algo);
+    resp_off += 2;
 
-    response_buffer[14] = (uint8_t) ((out_public.public_area.object_attr >> 24) & 0xFF);
-    response_buffer[15] = (uint8_t) ((out_public.public_area.object_attr >> 16) & 0xFF);
-    response_buffer[16] = (uint8_t) ((out_public.public_area.object_attr >> 8) & 0xFF);
-    response_buffer[17] = (uint8_t) (out_public.public_area.object_attr & 0xFF);
+    write_be32(response_buffer + resp_off, out_public.public_area.object_attr);
+    resp_off += 4;
 
-    response_buffer[18] = (uint8_t) ((out_public.public_area.auth_policy.size >> 8) & 0xFF);
-    response_buffer[19] = (uint8_t) (out_public.public_area.auth_policy.size & 0xFF);
+    write_be16(response_buffer + resp_off, out_public.public_area.auth_policy.size);
+    resp_off += 2;
 
-    response_buffer[20] = (uint8_t) ((out_public.public_area.parameters.algorithm >> 8) & 0xFF);
-    response_buffer[21] = (uint8_t) (out_public.public_area.parameters.algorithm & 0xFF);
+    write_be16(response_buffer + resp_off, out_public.public_area.parameters.algorithm);
+    resp_off += 2;
 
-    response_buffer[22] = (uint8_t) ((out_public.public_area.parameters.key_bits >> 8) & 0xFF);
-    response_buffer[23] = (uint8_t) (out_public.public_area.parameters.key_bits & 0xFF);
+    write_be16(response_buffer + resp_off, out_public.public_area.parameters.key_bits);
+    resp_off += 2;
 
-    response_buffer[24] = (uint8_t) ((out_public.public_area.parameters.mode >> 8) & 0xFF);
-    response_buffer[25] = (uint8_t) (out_public.public_area.parameters.mode & 0xFF);
+    write_be16(response_buffer + resp_off, out_public.public_area.parameters.mode);
+    resp_off += 2;
 
-    response_buffer[26] = (uint8_t) ((out_public.public_area.unique.size >> 8) & 0xFF);
-    response_buffer[27] = (uint8_t) (out_public.public_area.unique.size & 0xFF);
+    write_be16(response_buffer + resp_off, out_public.public_area.unique.size);
+    resp_off += 2;
 
     for (int i = 0; i < out_public.public_area.unique.size; i++) {
-        response_buffer[28 + i] = (uint8_t) (out_public.public_area.unique.buffer[i] & 0xFF);
+        response_buffer[resp_off + i] = (uint8_t) (out_public.public_area.unique.buffer[i] & 0xFF);
     }
+    resp_off += out_public.public_area.unique.size;
 
-    response_buffer[60] = (uint8_t) ((creation_data.size >> 8) & 0xFF);
-    response_buffer[61] = (uint8_t) (creation_data.size & 0xFF);
+    write_be16(response_buffer + resp_off, creation_data.size);
+    resp_off += 2;
 
-    response_buffer[62] = (uint8_t) ((creation_data.creation_data.pcr_select_count >> 24) & 0xFF);
-    response_buffer[63] = (uint8_t) ((creation_data.creation_data.pcr_select_count >> 16) & 0xFF);
-    response_buffer[64] = (uint8_t) ((creation_data.creation_data.pcr_select_count >> 8) & 0xFF);
-    response_buffer[65] = (uint8_t) (creation_data.creation_data.pcr_select_count & 0xFF);
+    write_be32(response_buffer + resp_off, creation_data.creation_data.pcr_select_count);
+    resp_off += 4;
 
-    response_buffer[66] = (uint8_t) ((creation_data.creation_data.pcr_digest.size >> 8) & 0xFF);
-    response_buffer[67] = (uint8_t) (creation_data.creation_data.pcr_digest.size & 0xFF);
+    write_be16(response_buffer + resp_off, creation_data.creation_data.pcr_digest.size);
+    resp_off += 2;
 
     for (int i = 0; i < SHA256_DIGEST_SIZE; i++) {
-        response_buffer[68 + i] = (uint8_t) (creation_data.creation_data.pcr_digest.buffer[i] & 0xFF);
+        response_buffer[resp_off + i] = (uint8_t) (creation_data.creation_data.pcr_digest.buffer[i] & 0xFF);
     }
+    resp_off += SHA256_DIGEST_SIZE;
 
-    response_buffer[100] = (uint8_t) (creation_data.creation_data.locality & 0xFF);
+    response_buffer[resp_off] = (uint8_t) (creation_data.creation_data.locality & 0xFF);
+    resp_off++;
 
-    response_buffer[101] = (uint8_t) ((creation_data.creation_data.parent_name_alg >> 8) & 0xFF);
-    response_buffer[102] = (uint8_t) (creation_data.creation_data.parent_name_alg & 0xFF);
+    write_be16(response_buffer + resp_off, creation_data.creation_data.parent_name_alg);
+    resp_off += 2;
 
-    response_buffer[103] = (uint8_t) ((creation_data.creation_data.parent_name.size >> 8) & 0xFF);
-    response_buffer[104] = (uint8_t) (creation_data.creation_data.parent_name.size & 0xFF);
+    write_be16(response_buffer + resp_off, creation_data.creation_data.parent_name.size);
+    resp_off += 2;
 
-    response_buffer[105] = (uint8_t) ((creation_data.creation_data.parent_qualified_name.size >> 8) & 0xFF);
-    response_buffer[106] = (uint8_t) (creation_data.creation_data.parent_qualified_name.size & 0xFF);
+    write_be16(response_buffer + resp_off, creation_data.creation_data.parent_qualified_name.size);
+    resp_off += 2;
 
-    response_buffer[107] = (uint8_t) ((creation_data.creation_data.outside_info_size >> 8) & 0xFF);
-    response_buffer[108] = (uint8_t) (creation_data.creation_data.outside_info_size & 0xFF);
+    write_be16(response_buffer + resp_off, creation_data.creation_data.outside_info_size);
+    resp_off += 2;
 
-    response_buffer[109] = (uint8_t) ((creation_hash.size >> 8) & 0xFF);
-    response_buffer[110] = (uint8_t) (creation_hash.size & 0xFF);
+    write_be16(response_buffer + resp_off, creation_hash.size);
+    resp_off += 2;
 
     for (int i = 0; i < SHA256_DIGEST_SIZE; i++) {
-        response_buffer[111 + i] = (uint8_t) (creation_hash.buffer[i] & 0xFF);
+        response_buffer[resp_off + i] = (uint8_t) (creation_hash.buffer[i] & 0xFF);
     }
+    resp_off += SHA256_DIGEST_SIZE;
 
-    response_buffer[143] = (uint8_t) ((creation_ticket.tag >> 8) & 0xFF);
-    response_buffer[144] = (uint8_t) (creation_ticket.tag & 0xFF);
+    write_be16(response_buffer + resp_off, creation_ticket.tag);
+    resp_off += 2;
 
-    response_buffer[145] = (uint8_t) ((creation_ticket.hierarchy >> 24) & 0xFF);
-    response_buffer[146] = (uint8_t) ((creation_ticket.hierarchy >> 16) & 0xFF);
-    response_buffer[147] = (uint8_t) ((creation_ticket.hierarchy >> 8) & 0xFF);
-    response_buffer[148] = (uint8_t) (creation_ticket.hierarchy & 0xFF);
+    write_be32(response_buffer + resp_off, creation_ticket.hierarchy);
+    resp_off += 4;
 
-    response_buffer[149] = (uint8_t) ((creation_ticket.digest.size >> 8) & 0xFF);
-    response_buffer[150] = (uint8_t) (creation_ticket.digest.size & 0xFF);
+    write_be16(response_buffer + resp_off, creation_ticket.digest.size);
+    resp_off += 2;
 
     for (int i = 0; i < SHA256_DIGEST_SIZE; i++) {
-        response_buffer[151 + i] = (uint8_t) (creation_ticket.digest.buffer[i] & 0xFF);
+        response_buffer[resp_off + i] = (uint8_t) (creation_ticket.digest.buffer[i] & 0xFF);
     }
+    resp_off += SHA256_DIGEST_SIZE;
 
-    response_buffer[183] = (uint8_t) ((name_struct.size >> 8) & 0xFF);
-    response_buffer[184] = (uint8_t) (name_struct.size & 0xFF);
+    write_be16(response_buffer + resp_off, name_struct.size);
+    resp_off += 2;
 
     // name = name_algo || SHA256(public_area)
     SHA256_Init(&ctx);
@@ -622,8 +667,9 @@ TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_l
     SHA256_Final(name_struct.name + 2, &ctx);
 
     for (int i = 0; i < name_struct.size; i++) {
-        response_buffer[185 + i] = (uint8_t) (name_struct.name[i] & 0xFF);
+        response_buffer[resp_off + i] = (uint8_t) (name_struct.name[i] & 0xFF);
     }
+    resp_off += name_struct.size;
 
     // rpHash = SHA256(responseCode || commandCode || responseParameters)
     size_t rp_buffer_size = param_area_size;
@@ -672,9 +718,9 @@ TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_l
     }
     printf("\n");
 
-    printf("nonce_req (%d): ", nonce_req_size);
-    for (int i = 0; i < nonce_req_size; i++) {
-        printf("%02X ", nonce_req[i]);
+    printf("nonce_caller (%d): ", nonce_caller_size);
+    for (int i = 0; i < nonce_caller_size; i++) {
+        printf("%02X ", nonce_caller[i]);
     }
     printf("\n");
     #endif
@@ -685,7 +731,7 @@ TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_l
     HMAC_Init_ex(hmac_ctx, "", 0, EVP_sha256(), NULL);
     HMAC_Update(hmac_ctx, rp_hash, SHA256_DIGEST_SIZE);
     HMAC_Update(hmac_ctx, auth.nonce.buffer, SHA256_DIGEST_SIZE);
-    HMAC_Update(hmac_ctx, nonce_req, nonce_req_size);
+    HMAC_Update(hmac_ctx, nonce_caller, nonce_caller_size);
     HMAC_Update(hmac_ctx, &session_attr_req, 1);
     unsigned int len = 0;
     HMAC_Final(hmac_ctx, auth.hmac.buffer, &len);  // 32 bytes for SHA256
@@ -699,21 +745,24 @@ TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_l
     printf("\n");
     #endif
 
-    response_buffer[219] = (uint8_t) ((auth.nonce.size >> 8) & 0xFF);
-    response_buffer[220] = (uint8_t) (auth.nonce.size & 0xFF);
+    write_be16(response_buffer + resp_off, auth.nonce.size);
+    resp_off += 2;
 
     for (int i = 0; i < SHA256_DIGEST_SIZE; i++) {
-        response_buffer[221 + i] = (uint8_t) (auth.nonce.buffer[i] & 0xFF);
+        response_buffer[resp_off + i] = (uint8_t) (auth.nonce.buffer[i] & 0xFF);
     }
+    resp_off += SHA256_DIGEST_SIZE;
 
-    response_buffer[253] = (uint8_t) (auth.session_attributes & 0xFF);
+    response_buffer[resp_off] = (uint8_t) (auth.session_attributes & 0xFF);
+    resp_off++;
 
-    response_buffer[254] = (uint8_t) ((auth.hmac.size >> 8) & 0xFF);
-    response_buffer[255] = (uint8_t) (auth.hmac.size & 0xFF);
+    write_be16(response_buffer + resp_off, auth.hmac.size);
+    resp_off += 2;
 
     for (int i = 0; i < SHA256_DIGEST_SIZE; i++) {
-        response_buffer[256 + i] = (uint8_t) (auth.hmac.buffer[i] & 0xFF);
+        response_buffer[resp_off + i] = (uint8_t) (auth.hmac.buffer[i] & 0xFF);
     }
+    resp_off += SHA256_DIGEST_SIZE;
 
     *resp_buf = base_response_buffer;
     *resp_len = TPM_RESPONSE_HEADER_SIZE + payload_size;
@@ -743,11 +792,10 @@ TPM_RC crypto_create_symmetric_object(OBJECT *object) {
     // TODO: handle auth_value
     sensitive->auth_value.size = 0; // not used for now
 
-    result = crypto_get_random_bytes(SHA256_DIGEST_SIZE, sensitive->seed_value.buffer, &sensitive->seed_value.size); // generate a random seed value (using SHA256 size for now)
+    result = crypto_get_random_bytes(SHA256_DIGEST_SIZE, sensitive->seed_value.buffer, &sensitive->seed_value.size); // generate a random seed value (using SHA256 size by default for now)
     if (result != TPM_RC_SUCCESS) {
         return result;
     }
-
 
     if (public_area->type == TPM_ALG_SYMCIPHER || public_area->type == TPM_ALG_KEYEDHASH) {
         crypto_compute_symmetric_unique(public_area, sensitive, &public_area->unique);
@@ -810,6 +858,7 @@ TPM_RC crypto_compute_symmetric_unique_sha256(TPMT_SENSITIVE *sensitive, uint8_t
 }
 
 OBJECT* allocate_object(TPM_HANDLE *object_handle) {
+    *object_handle = (TPM_HANDLE) TPM_HANDLE_INIT + num_objects;
     objects[num_objects].occupied = 1;
     return objects + num_objects++;
 }
