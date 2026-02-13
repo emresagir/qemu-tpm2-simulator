@@ -36,13 +36,17 @@ The project is structured as follows:
 To install and run QEMU with the TPM 2.0 simulator it is first necessary to download a tested virtual machine and resize its image:
 
 ```bash
+mkdir VM
+cd VM
 wget https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.img
+sudo apt-get install qemu-utils
 qemu-img resize jammy-server-cloudimg-amd64.img 10G
 ```
 
 After the VM has been downloaded, we need to configure it to boot directly from the image without installing it. For this we run:
 
 ```bash
+sudo apt-get install cloud-image-utils
 cat > user-data << EOF
 #cloud-config
 password: ubuntu
@@ -64,18 +68,20 @@ make -j$(nproc)
 With the custom QEMU in place, we can start it normally with the image or just run the following initiation command inside the QEMU folder:
 
 ```bash
-~/path-to-the-project/group5-TPM/qemu/build/qemu-system-x86_64 \
+sudo ~/path-to-the-project/group5-TPM/qemu/build/qemu-system-x86_64 \
   -m 2048 \
   -drive file=jammy-server-cloudimg-amd64.img,if=virtio \
   -drive file=seed.img,if=virtio,format=raw \
   -nographic \
   -tpmdev type=inproc,id=mytpm,path=/tmp/tpm-state \
   -device tpm-tis,tpmdev=mytpm
+  -netdev user,id=net0 \
+  -device virtio-net-pci,netdev=net0
 ```
 
 This will start the VM using this project's software implementation of TPM 2.0. The previously set user and password can be used to login into the VM:
 
-```
+```bash
 username: ubuntu
 password: ubuntu
 ```
@@ -85,6 +91,12 @@ password: ubuntu
 ### Lab 2
 
 As a realistic test we decided to consider Lab 2 as a valid scenario where the simulator's capabilities are assessed. This lab briefly explores the TPM, generating keys and performing basic cryptographic operations using `tpm2-tools` as a high-level interface.
+
+For this first we need to install tpm2-tools, inside the VM:
+```bash
+sudo apt update
+sudo apt install tpm2-tools
+```
 
 #### Step 1: Create Primary Key
 

@@ -56,6 +56,19 @@ RX/TX for communication and IRQ signaling to notify the host OS of events.
 While the Simulator Core (main focus of our work) handles the TPM protocol 
 implementation, command calls and responses to the user.
 
+```
+📦group5-TPM
+ ┣ 📂qemu
+ ┃ ┣📜README.rst - **Documentation of the connection of the TPM simulator to QEMU**
+ ┃ ┗ 📂hw
+ ┃    ┗ 📂tpm - **Implementation of custom TPM device**
+ ┃       ┗ 📂sim-core -
+ ┃          ┗ 📂test - Testing scripts for the TPM simulator
+ ┃          ┗ 📄tpm_commands.c - Logic and implementation of the command
+ ┃          ┗ 📄tpm_commands.h - Definitions and routing of the TPM Commands
+ ┃          ┗ 📄tpm_definitions.h - Static definitions of the TPM commands and location in memory
+```
+
 Funtionality
 =================
 
@@ -68,7 +81,7 @@ The path of the command processing can be seen as follows:
 
 Command flow diagram::
 
-    guest OS →(A) → kernel driver → (B) → QEMU device → (C)→ simulator core → (D)→ crypto/persistence
+    guest OS(A) → kernel driver(B) → QEMU device(C)→ simulator core(D)→ crypto/persistence
 
 Where:
     - (A) Guest OS sends command form the user to the kernel driver.
