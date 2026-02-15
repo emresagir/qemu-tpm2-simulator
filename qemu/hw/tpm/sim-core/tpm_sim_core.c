@@ -58,32 +58,42 @@ TPM_RC tpm_sim_execute(tpm_sim_ctx *ctx,
         result = TPM_RC_INSUFFICIENT;
     }
 
+    #if DEBUG
     // --- UPDATED DEBUG BLOCK ---
     uint32_t input_cc = (uint32_t)cmd_buf[6] << 24 | (uint32_t)cmd_buf[7] << 16 | (uint32_t)cmd_buf[8] << 8 | (uint32_t)cmd_buf[9];
     fprintf(stderr,"DEBUG: Received Command Code: 0x%08X\n", input_cc);
     fflush(stderr);
+    #endif
 
     if (result == TPM_RC_SUCCESS) {
         // dispatch to the command handler based on commandCode
         switch (command.commandCode) {
             case TPM_CC_GetRandom:
+                #if DEBUG
                 fprintf(stderr,"DEBUG: MATCH! TPM_CC_GetRandom\n");
                 fflush(stderr);
+                #endif
                 result = tpm_cc_getrandom(&command, resp_buf, resp_len);
                 break;
             case TPM_CC_CreatePrimary:
+                #if DEBUG
                 fprintf(stderr,"DEBUG: MATCH! TPM_CC_CreatePrimary\n");
                 fflush(stderr);
+                #endif
                 result = tpm_cc_createprimary(&command, resp_buf, resp_len);
                 break;
             case TPM_CC_Create:
+                #if DEBUG
                 fprintf(stderr,"DEBUG: MATCH! TPM_CC_Create\n");
                 fflush(stderr);
+                #endif
                 result = tpm_cc_create(&command, resp_buf, resp_len);
                 break;
             case TPM_CC_FlushContext:
+                #if DEBUG
                 fprintf(stderr,"DEBUG: MATCH! TPM_CC_FlushContext\n");
                 fflush(stderr);
+                #endif
                 result = tpm_cc_flushcontext(&command, resp_buf, resp_len);
                 break;
             //These four added for passing the boot sequence (self-test)
@@ -94,8 +104,10 @@ TPM_RC tpm_sim_execute(tpm_sim_ctx *ctx,
                 result = TPM_RC_SUCCESS;
                 break;
             case TPM_CC_GetCapability:
+                #if DEBUG
                 fprintf(stderr,"DEBUG: MATCH! TPM_CC_GetCapability\n");
                 fflush(stderr);
+                #endif
                 result = tpm_cc_getcapability(&command, resp_buf, resp_len);
                 break;
             case TPM_CC_Startup:
@@ -114,46 +126,62 @@ TPM_RC tpm_sim_execute(tpm_sim_ctx *ctx,
                 result = TPM_RC_SUCCESS;
                 break;
             case TPM_CC_StartAuthSession:
+                #if DEBUG
                 fprintf(stderr,"DEBUG: MATCH! TPM_CC_StartAuthSession\n");
                 fflush(stderr);
+                #endif
                 result = tpm_cc_startauthsession(&command, resp_buf, resp_len);
                 break;
             case TPM_CC_ContextSave:
+                #if DEBUG
                 fprintf(stderr,"DEBUG: MATCH! TPM_CC_ContextSave\n");
                 fflush(stderr);
+                #endif
                 result = tpm_cc_contextsave(&command, resp_buf, resp_len);
                 break;
             case TPM_CC_ContextLoad:
+                #if DEBUG
                 fprintf(stderr,"DEBUG: MATCH! TPM_CC_ContextLoad\n");
                 fflush(stderr);
+                #endif
                 result = tpm_cc_contextload(&command, resp_buf, resp_len);
                 break;
             case TPM_CC_Load:
+                #if DEBUG
                 fprintf(stderr,"DEBUG: MATCH! TPM_CC_Load\n");
                 fflush(stderr);
+                #endif
                 result = tpm_cc_load(&command, resp_buf, resp_len);
                 break;
             case TPM_CC_EncryptDecrypt:
+                #if DEBUG
                 fprintf(stderr,"DEBUG: MATCH! TPM_CC_EncryptDecrypt\n");
                 fflush(stderr);
+                #endif
                 result = tpm_cc_encryptdecrypt(&command, resp_buf, resp_len);
                 break;
             case TPM_CC_EncryptDecrypt2:
+                #if DEBUG
                 fprintf(stderr,"DEBUG: MATCH! TPM_CC_EncryptDecrypt2\n");
                 fflush(stderr);
+                #endif
                 result = tpm_cc_encryptdecrypt(&command, resp_buf, resp_len);
                 break;
             case TPM_CC_ReadPublic:
+                #if DEBUG
                 fprintf(stderr,"DEBUG: MATCH! TPM_CC_ReadPublic\n");
                 fflush(stderr);
+                #endif
                 result = tpm_cc_readpublic(&command, resp_buf, resp_len);
                 break;
             case TPM_CC_PCR_Read:
                 result = tpm_cc_pcr_read(&command, resp_buf, resp_len);
                 break;
             case TPM_CC_PolicyRestart:
+                #if DEBUG
                 fprintf(stderr,"DEBUG: MATCH! TPM_CC_PolicyRestart\n");
                 fflush(stderr);
+                #endif
                 result = tpm_cc_policyrestart(&command, resp_buf, resp_len);
                 break;
             case TPM_CC_Shutdown:
