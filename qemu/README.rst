@@ -92,6 +92,22 @@ Where:
 The main focus of our implementation is on the simulator core (D), where we handle
 the TPM 2.0 command processing, state management, and cryptographic operations.
 
+Implemented Commands
+=================
+At the moment this is the list of implemented `tpm2-tools` commands:
+
+- [x] tpm2_getcapability
+- [x] tpm2_getrandom
+- [x] tpm2_createprimary
+- [ ] tpm2_create
+- [ ] tpm2_load
+- [ ] tpm2_encryptdecrypt
+- [x] tpm2_startauthsession
+- [x] tpm2_startup
+- [x] tpm2_shutdown
+- [x] tpm2_flushcontext
+- [x] tpm2_startauthsession
+
 References
 =================
 

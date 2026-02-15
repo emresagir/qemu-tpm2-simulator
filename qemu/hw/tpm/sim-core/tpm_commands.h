@@ -37,10 +37,21 @@ typedef struct tagged_prop {
 extern command_descriptor command_descriptors[TPM_NUMBER_OF_CC];
 
 // TPM2_* command handlers
+TPM_RC tpm_cc_startup(command *command, uint8_t **resp_buf, size_t *resp_len);
+TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_len);
 TPM_RC tpm_cc_getrandom(command *command, uint8_t **resp_buf, size_t *resp_len);
 TPM_RC tpm_cc_startauthsession(command *command, uint8_t **resp_buf, size_t *resp_len);
 TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_len);
-TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_len);
+TPM_RC tpm_cc_create(command *command, uint8_t **resp_buf, size_t *resp_len);
+TPM_RC tpm_cc_contextsave(command *command, uint8_t **resp_buf, size_t *resp_len);
+TPM_RC tpm_cc_contextload(command *command, uint8_t **resp_buf, size_t *resp_len);
+TPM_RC tpm_cc_load(command *command, uint8_t **resp_buf, size_t *resp_len);
+TPM_RC tpm_cc_readpublic(command *command, uint8_t **resp_buf, size_t *resp_len);
+TPM_RC tpm_cc_encryptdecrypt(command *command, uint8_t **resp_buf, size_t *resp_len);
+TPM_RC tpm_cc_flushcontext(command *command, uint8_t **resp_buf, size_t *resp_len);
+TPM_RC tpm_cc_pcr_read(command *command, uint8_t **resp_buf, size_t *resp_len);
+TPM_RC tpm_cc_policyrestart(command *command, uint8_t **resp_buf, size_t *resp_len);
+TPM_RC tpm_cc_shutdown(command *command, uint8_t **resp_buf, size_t *resp_len);
 
 // TPM2_* backend functions; TODO: maybe move to another file
 TPM_RC crypto_get_random_bytes(uint16_t bytes_requested, uint8_t *out, uint16_t *out_actual);

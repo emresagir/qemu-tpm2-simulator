@@ -38,7 +38,8 @@ TPM_RC tpm_sim_execute(tpm_sim_ctx *ctx,
                     uint8_t **resp_buf, size_t *resp_len) {
     *resp_len = TPM_RESPONSE_HEADER_SIZE; //Default, overwrite if needed.
     command command;
-    command.commandData = cmd_buf;
+    //command.commandData = cmd_buf;
+    command.commandData = (uint8_t *)cmd_buf;
     TPM_RC result = TPM_RC_SUCCESS;
     if (parse_command_header(cmd_buf, cmd_len, &command) != TPM_RC_SUCCESS) { // check if the header was parsed correctly
         printf("Problem with parsing the command header!");
@@ -57,46 +58,110 @@ TPM_RC tpm_sim_execute(tpm_sim_ctx *ctx,
         result = TPM_RC_INSUFFICIENT;
     }
 
-    // TODO: Parse sessions; check auth session size and command size and return TPM_RC_SIZE if not legit.
+    // --- UPDATED DEBUG BLOCK ---
+    uint32_t input_cc = (uint32_t)cmd_buf[6] << 24 | (uint32_t)cmd_buf[7] << 16 | (uint32_t)cmd_buf[8] << 8 | (uint32_t)cmd_buf[9];
+    fprintf(stderr,"DEBUG: Received Command Code: 0x%08X\n", input_cc);
+    fflush(stderr);
 
-    // TODO: Check if TPM was initialized and return TPM_RC_INITIALIZE if not.
-
-    // TODO: Check the CommandCode and implement handlers for the functionalities.
-
-    // if every check passed, execute the command.
     if (result == TPM_RC_SUCCESS) {
         // dispatch to the command handler based on commandCode
         switch (command.commandCode) {
             case TPM_CC_GetRandom:
+                fprintf(stderr,"DEBUG: MATCH! TPM_CC_GetRandom\n");
+                fflush(stderr);
                 result = tpm_cc_getrandom(&command, resp_buf, resp_len);
                 break;
             case TPM_CC_CreatePrimary:
+                fprintf(stderr,"DEBUG: MATCH! TPM_CC_CreatePrimary\n");
+                fflush(stderr);
                 result = tpm_cc_createprimary(&command, resp_buf, resp_len);
+                break;
+            case TPM_CC_Create:
+                fprintf(stderr,"DEBUG: MATCH! TPM_CC_Create\n");
+                fflush(stderr);
+                result = tpm_cc_create(&command, resp_buf, resp_len);
+                break;
+            case TPM_CC_FlushContext:
+                fprintf(stderr,"DEBUG: MATCH! TPM_CC_FlushContext\n");
+                fflush(stderr);
+                result = tpm_cc_flushcontext(&command, resp_buf, resp_len);
                 break;
             //These four added for passing the boot sequence (self-test)
             case TPM_CC_SelfTest:
                 // Section 10.2 TPM2_SelfTest from Part3
                 // If fullTest is NO, and all functions have been tested, the TPM shall return TPM_RC_SUCCESS.
+                command.tag = TPM_ST_NO_SESSIONS;
                 result = TPM_RC_SUCCESS;
                 break;
             case TPM_CC_GetCapability:
+                fprintf(stderr,"DEBUG: MATCH! TPM_CC_GetCapability\n");
+                fflush(stderr);
                 result = tpm_cc_getcapability(&command, resp_buf, resp_len);
                 break;
+            case TPM_CC_Startup:
+                result = tpm_cc_startup(&command, resp_buf, resp_len);
+                break;
             case TPM_CC_HierarchyControl:
+                command.tag = TPM_ST_NO_SESSIONS;
                 result = TPM_RC_SUCCESS;
                 break;
             case TPM_CC_StirRandom:
+                command.tag = TPM_ST_NO_SESSIONS;
                 result = TPM_RC_SUCCESS;
                 break;
             case TPM_CC_HierarchyChangeAuth:
+                command.tag = TPM_ST_NO_SESSIONS;
                 result = TPM_RC_SUCCESS;
                 break;
             case TPM_CC_StartAuthSession:
+                fprintf(stderr,"DEBUG: MATCH! TPM_CC_StartAuthSession\n");
+                fflush(stderr);
                 result = tpm_cc_startauthsession(&command, resp_buf, resp_len);
                 break;
-
+            case TPM_CC_ContextSave:
+                fprintf(stderr,"DEBUG: MATCH! TPM_CC_ContextSave\n");
+                fflush(stderr);
+                result = tpm_cc_contextsave(&command, resp_buf, resp_len);
+                break;
+            case TPM_CC_ContextLoad:
+                fprintf(stderr,"DEBUG: MATCH! TPM_CC_ContextLoad\n");
+                fflush(stderr);
+                result = tpm_cc_contextload(&command, resp_buf, resp_len);
+                break;
+            case TPM_CC_Load:
+                fprintf(stderr,"DEBUG: MATCH! TPM_CC_Load\n");
+                fflush(stderr);
+                result = tpm_cc_load(&command, resp_buf, resp_len);
+                break;
+            case TPM_CC_EncryptDecrypt:
+                fprintf(stderr,"DEBUG: MATCH! TPM_CC_EncryptDecrypt\n");
+                fflush(stderr);
+                result = tpm_cc_encryptdecrypt(&command, resp_buf, resp_len);
+                break;
+            case TPM_CC_EncryptDecrypt2:
+                fprintf(stderr,"DEBUG: MATCH! TPM_CC_EncryptDecrypt2\n");
+                fflush(stderr);
+                result = tpm_cc_encryptdecrypt(&command, resp_buf, resp_len);
+                break;
+            case TPM_CC_ReadPublic:
+                fprintf(stderr,"DEBUG: MATCH! TPM_CC_ReadPublic\n");
+                fflush(stderr);
+                result = tpm_cc_readpublic(&command, resp_buf, resp_len);
+                break;
+            case TPM_CC_PCR_Read:
+                result = tpm_cc_pcr_read(&command, resp_buf, resp_len);
+                break;
+            case TPM_CC_PolicyRestart:
+                fprintf(stderr,"DEBUG: MATCH! TPM_CC_PolicyRestart\n");
+                fflush(stderr);
+                result = tpm_cc_policyrestart(&command, resp_buf, resp_len);
+                break;
+            case TPM_CC_Shutdown:
+                result = tpm_cc_shutdown(&command, resp_buf, resp_len);
+                break;
             default: // return TPM_RC_COMMAND_CODE if command is not implemented
-                printf("Command not implemented!");
+                printf("Hit Default Case! Command 0x%08X not implemented!\n", command.commandCode);
+                fflush(stdout);
                 result = TPM_RC_COMMAND_CODE;
                 break;
         }
@@ -104,10 +169,13 @@ TPM_RC tpm_sim_execute(tpm_sim_ctx *ctx,
 
     // Allocate response buffer if not already allocated.
     if (*resp_buf == NULL) {
-        *resp_buf = malloc(4096);
-        if (*resp_buf == NULL) {
-            printf("Allocation Failed!\n");
-            return -1; // allocation failed
+        *resp_len = TPM_RESPONSE_HEADER_SIZE;
+        *resp_buf = calloc(1, TPM_RESPONSE_HEADER_SIZE);
+
+        if (*resp_buf) {
+            write_be16(*resp_buf, command.tag);
+            write_be32(*resp_buf + 2, TPM_RESPONSE_HEADER_SIZE);
+            write_be32(*resp_buf + 6, result);
         }
     }
 
@@ -127,11 +195,11 @@ TPM_RC tpm_sim_execute(tpm_sim_ctx *ctx,
     printf("\n");
     #endif
 
-    return result;
+    return TPM_RC_SUCCESS;
 }
 
 // Header Parser,
-TPM_RC parse_command_header(uint8_t *cmd_buf, size_t cmd_len, command *command) {
+TPM_RC parse_command_header(const uint8_t *cmd_buf, size_t cmd_len, command *command) {
 
     if (cmd_len < TPM_HEADER_SIZE) {
         return TPM_RC_COMMAND_SIZE;
@@ -158,19 +226,39 @@ TPM_RC parse_command_header(uint8_t *cmd_buf, size_t cmd_len, command *command) 
     return TPM_RC_SUCCESS;
 }
 
-// I: for now, we assume that commands have a fixed number of handles. This is not true for all commands (as some have optional handles), but it should be true for the commands we want to simulate.
-TPM_RC parse_command_handles(uint8_t *cmd_buf, size_t cmd_len, command *command) {
-    command_descriptor cmd_desc = command_descriptors[command->commandCode - TPM_CC_FIRST];
-    if (cmd_desc.handle_num == 0) { // no handles to parse
+TPM_RC parse_command_handles(const uint8_t *cmd_buf, size_t cmd_len, command *command) {
+    uint32_t index = command->commandCode - TPM_CC_FIRST;
+    #if DEBUG == 1
+    printf("DEBUG: Parsing Handles for Index %u (Total CCs: %d)\n", index, TPM_NUMBER_OF_CC);
+    fflush(stdout);
+    #endif
+
+    if (index >= TPM_NUMBER_OF_CC) {
+        command->handleNum = 0;
+        return TPM_RC_SUCCESS; 
+    }
+
+    command_descriptor cmd_desc = command_descriptors[index];
+
+    // SANITY CHECK: If garbage memory says we have > 3 handles, STOP.
+    if (cmd_desc.handle_num > 3) {
+        printf("CRITICAL ERROR: Descriptor handle_num %d is suspiciously large! Memory corruption or array out of bounds.\n", cmd_desc.handle_num);
+        fflush(stdout);
+        command->handleNum = 0;
+        return TPM_RC_SUCCESS; // Fail safe
+    }
+
+    if (cmd_desc.handle_num == 0) {
         command->handleNum = 0;
         return TPM_RC_SUCCESS;
     }
 
-    if (cmd_desc.handle_num > TPM_HANDLE_MAX) {
-        return TPM_RC_SIZE; // there's something wrong with the descriptor
+    size_t idx = TPM_HEADER_SIZE;
+
+    if (cmd_len < idx + (cmd_desc.handle_num * 4)) {
+        return TPM_RC_INSUFFICIENT;
     }
 
-    size_t idx = TPM_HEADER_SIZE;
     for (command->handleNum = 0; command->handleNum < cmd_desc.handle_num; command->handleNum++) {
         TPM_HANDLE handle = (uint32_t) cmd_buf[idx] << 24
                           | (uint32_t) cmd_buf[idx + 1] << 16

@@ -27,8 +27,12 @@ TPM_RC tpm_sim_execute(tpm_sim_ctx *ctx,
 // size_t build_response_body(command *command, TPM_RC result, uint8_t **response_buffer);
 uint32_t marshal_response_header(uint8_t *buf, size_t buf_len, command *command, size_t resp_len, TPM_RC result);
 
-TPM_RC parse_command_header(uint8_t *cmd_buf, size_t cmd_len, command *command);
-TPM_RC parse_command_handles(uint8_t *cmd_buf, size_t cmd_len, command *command);
+//TPM_RC parse_command_header(uint8_t *cmd_buf, size_t cmd_len, command *command);
+//TPM_RC parse_command_handles(uint8_t *cmd_buf, size_t cmd_len, command *command);
+
+TPM_RC parse_command_header(const uint8_t *cmd_buf, size_t cmd_len, command *command);
+TPM_RC parse_command_handles(const uint8_t *cmd_buf, size_t cmd_len, command *command);
+
 TPM_RC check_tag(uint16_t command_tag);
 TPM_RC build_response_header(command *command, response_header *header, TPM_RC rc_input);
 
