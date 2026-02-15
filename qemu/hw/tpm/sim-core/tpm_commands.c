@@ -1,19 +1,90 @@
+#define OPENSSL_API_COMPAT 0x10100000L
 #include "tpm_commands.h"
 #include "tpm_definitions.h"
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdbool.h>
 #include <openssl/rand.h>
 #include <openssl/crypto.h>
 #include <openssl/sha.h>
 #include <openssl/hmac.h>
+#include <openssl/evp.h>
+#include <openssl/core_names.h>
 
 /* Table indexed by command code - TPM_CC_FIRST. Stores command descriptions, including number of handles, type of inputs, type of outputs, etc. */
 command_descriptor command_descriptors[TPM_NUMBER_OF_CC] = {
-    [TPM_CC_GetRandom - TPM_CC_FIRST] = {0}, // TPM_CC_GetRandom has no handles
+    [TPM_CC_FlushContext - TPM_CC_FIRST]     = {1}, 
+
+    [TPM_CC_CreatePrimary - TPM_CC_FIRST]    = {1},
+    [TPM_CC_Load - TPM_CC_FIRST]             = {1},
+    [TPM_CC_StartAuthSession - TPM_CC_FIRST] = {2},
+    [TPM_CC_ContextSave - TPM_CC_FIRST]      = {1},
+    [TPM_CC_Create - TPM_CC_FIRST]           = {1},
+    [TPM_CC_EncryptDecrypt - TPM_CC_FIRST]    = {1},
+    [TPM_CC_EncryptDecrypt2 - TPM_CC_FIRST]    = {1},
+    [TPM_CC_HierarchyChangeAuth - TPM_CC_FIRST] = {1},
+    [TPM_CC_ReadPublic - TPM_CC_FIRST]       = {1},
+    
+    [TPM_CC_Startup - TPM_CC_FIRST]          = {0},
+    [TPM_CC_SelfTest - TPM_CC_FIRST]         = {0},
+    [TPM_CC_Shutdown - TPM_CC_FIRST]         = {0},
+    [TPM_CC_GetRandom - TPM_CC_FIRST]        = {0},
+    [TPM_CC_GetCapability - TPM_CC_FIRST]    = {0},
+    [TPM_CC_ContextLoad - TPM_CC_FIRST]      = {0},
+    [TPM_CC_PCR_Read - TPM_CC_FIRST]         = {0},
+    [TPM_CC_PolicyRestart - TPM_CC_FIRST]    = {1},
 };
 
-// TODO: return more specific error codes
+/* Helper to finalize response: handles tag and appends dummy session trailer if needed */
+static size_t tpm_finalize_response(command *cmd, uint8_t *buffer, size_t body_len) {
+    if (cmd->tag == TPM_ST_SESSIONS) {
+        // Shift body to make room for ParameterSize (4 bytes)
+        memmove(buffer + TPM_RESPONSE_HEADER_SIZE + 4, buffer + TPM_RESPONSE_HEADER_SIZE, body_len);
+        
+        // Write ParameterSize
+        write_be32(buffer + TPM_RESPONSE_HEADER_SIZE, (uint32_t)body_len);
+        
+        // Append Dummy Trailer (5 bytes: NonceSize(2)+Attr(1)+HMACSize(2))
+        uint8_t *trailer = buffer + TPM_RESPONSE_HEADER_SIZE + 4 + body_len;
+        write_be16(trailer, 0); trailer += 2; 
+        *trailer = 0; trailer += 1;           
+        write_be16(trailer, 0); trailer += 2; 
+        
+        return TPM_RESPONSE_HEADER_SIZE + 4 + body_len + 5;
+    }
+    return TPM_RESPONSE_HEADER_SIZE + body_len;
+}
+
+TPM_RC tpm_cc_startup(command *command, uint8_t **resp_buf, size_t *resp_len) {
+    command->tag = TPM_ST_NO_SESSIONS;
+
+    size_t off = TPM_HEADER_SIZE;
+    
+    if (command->commandSize < off + 2) {
+        return TPM_RC_INSUFFICIENT; 
+    }
+
+    uint16_t startup_type = read_be16(command->commandData + off);
+    (void)startup_type; // Mark unused to avoid compiler warning
+    
+    // Construct Response
+    size_t response_size = TPM_RESPONSE_HEADER_SIZE;
+    uint8_t *response_buffer = (uint8_t*) calloc(1, response_size);
+    if (!response_buffer) return TPM_RC_FAILURE;
+
+    uint8_t *ptr = response_buffer;
+
+    write_be16(ptr, TPM_ST_NO_SESSIONS); ptr += 2;
+    write_be32(ptr, response_size); ptr += 4;
+    write_be32(ptr, TPM_RC_SUCCESS); ptr += 4;
+
+    *resp_buf = response_buffer;
+    *resp_len = response_size;
+
+    return TPM_RC_SUCCESS;
+}
+
 /* I: we can also implement a more generic tpm_cc function that correctly unmarshals the input parameters (as well as marshals the response parameters) based on the command code. We can use a table indexed by command code for that. The pattern can be used to call the correct handler function (crypto_get_random_bytes in this case) in a generic way. But we can do that later when refactoring everything. */
 TPM_RC tpm_cc_getrandom(command *command, uint8_t **resp_buf, size_t *resp_len) {
     if (command->commandSize < 2) { // input should be a uint16_t indicating the requested number of bytes
@@ -27,27 +98,29 @@ TPM_RC tpm_cc_getrandom(command *command, uint8_t **resp_buf, size_t *resp_len) 
     uint16_t bytes_requested = (uint16_t) cmd_data[0] << 8
                             | (uint16_t) cmd_data[1];
 
-    size_t response_size = TPM_RESPONSE_HEADER_SIZE + 2 + TPM_PT_MAX_DIGEST; // header + size(2) + random bytes(max)
-    uint8_t *response_buffer = (uint8_t*) malloc(response_size);
+    size_t alloc_size = TPM_RESPONSE_HEADER_SIZE + 4 + 2 + TPM_PT_MAX_DIGEST + 32; 
+    uint8_t *response_buffer = (uint8_t*) calloc(1, alloc_size);
     if (!response_buffer) {
         return TPM_RC_FAILURE;
     }
 
-    response_buffer += TPM_RESPONSE_HEADER_SIZE; // skip response header; it will be filled later
+    uint8_t *body_ptr = response_buffer + TPM_RESPONSE_HEADER_SIZE;
 
     // generate random bytes and fill the response buffer
     uint16_t bytes_generated = 0;
-    if (crypto_get_random_bytes(bytes_requested, response_buffer + 2, &bytes_generated) != TPM_RC_SUCCESS) {
-        free(response_buffer - TPM_RESPONSE_HEADER_SIZE);
+    if (crypto_get_random_bytes(bytes_requested, body_ptr + 2, &bytes_generated) != TPM_RC_SUCCESS) {
+        free(response_buffer);
         return TPM_RC_FAILURE;
     }
 
     // marshal the size of generated bytes
-    response_buffer[0] = (bytes_generated >> 8) & 0xFF;
-    response_buffer[1] = bytes_generated & 0xFF;
+    write_be16(body_ptr, bytes_generated);
 
-    *resp_buf = response_buffer - TPM_RESPONSE_HEADER_SIZE;
-    *resp_len = TPM_RESPONSE_HEADER_SIZE + 2 + bytes_generated;
+    size_t body_len = 2 + bytes_generated;
+    size_t total_len = tpm_finalize_response(command, response_buffer, body_len);
+
+    *resp_buf = response_buffer;
+    *resp_len = total_len;
 
     return TPM_RC_SUCCESS;
 }
@@ -82,35 +155,114 @@ TPM_RC crypto_get_random_bytes(uint16_t bytes_requested, uint8_t *out, uint16_t 
     return TPM_RC_SUCCESS;
 }
 
-// E: Right now 3 out of 12 capabilities implemented in this command with a if else structure. For Boot-up pass purpose.
-// Capability and property requests during boot up:
-/*
-    (CAP),   (Property)
-    0x0..06, 0x0..129 (DONE)
-    0x0..02, 0x0..11F (DONE)
-    0x0..05, 0x0..0 (DONE but need to check)
-*/
 TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_len)
 {
     size_t param_offset = TPM_HEADER_SIZE + (size_t)command->handleNum * 4;
     if (command->commandSize < param_offset + 12) {
-        return -1;
+        return TPM_RC_INSUFFICIENT;
     }
 
     uint32_t capability = read_be32(command->commandData + param_offset);
     uint32_t property   = read_be32(command->commandData + param_offset + 4);
     uint32_t propCount  = read_be32(command->commandData + param_offset + 8);
-    #if DEBUG == 1
-    printf("DBG: GetCapability(cap=0x%08X prop=0x%08X count=%u)\n",
-    capability, property, propCount);
-    #endif
 
-    // Response of TPM_CAP_TPM_PROPERTIES,
-    // moreData (0/1 = no more data / more data) | 4 byte capability | 4 byte count (N=1 for now) | 4 byte property/ID | 4 byte value
+    if(capability == TPM_CAP_COMMANDS){
+        // STRICTLY SORTED LIST (Hexadecimal Order)
+        static const uint32_t impl_cc[] = {
+            // 0x120s
+            TPM_CC_HierarchyChangeAuth,     // 0x129
+            // 0x130s
+            TPM_CC_CreatePrimary,           // 0x131
+            // 0x140s
+            TPM_CC_SelfTest,                // 0x143
+            TPM_CC_Startup,                 // 0x144
+            TPM_CC_Shutdown,                // 0x145
+            // 0x150s 
+            TPM_CC_Create,                  // 0x153
+            TPM_CC_Load,                    // 0x157
+            // 0x160s
+            TPM_CC_ContextLoad,             // 0x161
+            TPM_CC_ContextSave,             // 0x162
+            TPM_CC_EncryptDecrypt,          // 0x164
+            TPM_CC_FlushContext,            // 0x165
+            // 0x170s
+            TPM_CC_ReadPublic,              // 0x173
+            TPM_CC_StartAuthSession,        // 0x176
+            TPM_CC_GetCapability,           // 0x17A
+            TPM_CC_GetRandom,               // 0x17B
+            TPM_CC_PCR_Read,                // 0x17E
+            // 0x180s
+            TPM_CC_PolicyRestart,           // 0x182
+            // 0x190s
+            TPM_CC_EncryptDecrypt2,         // 0x193
+        };
+        const size_t NUM_IMPL = sizeof(impl_cc) / sizeof(impl_cc[0]);
+
+        if (*resp_buf == NULL) {
+            *resp_buf = malloc(4096);
+            if (!*resp_buf) return TPM_RC_FAILURE;
+            memset(*resp_buf, 0, 4096);
+        }
+
+        // 1. Find start index
+        size_t start = 0;
+        while (start < NUM_IMPL && impl_cc[start] < property) {
+            start++;
+        }
+
+        // 2. Calculate count
+        size_t available;
+        if (start < NUM_IMPL) {
+            available = NUM_IMPL - start;
+        } else {
+            available = 0;
+        }
+
+        uint32_t to_return;
+        if (propCount == 0) {
+            to_return = (uint32_t)available;
+        } else {
+            to_return = (available < propCount) ? (uint32_t)available : (uint32_t)propCount;
+        }
+
+        // 3. Build Body
+        uint8_t moreData = (available > to_return) ? 1 : 0;
+        uint32_t body_len = 1 + 4 + 4 + to_return * 4;
+        // uint32_t total_len = (uint32_t)TPM_RESPONSE_HEADER_SIZE + body_len; // Calculated by finalize
+
+        size_t off = TPM_RESPONSE_HEADER_SIZE;
+        (*resp_buf)[off + 0] = moreData ? 0x01 : 0x00;
+        write_be32(*resp_buf + off + 1, capability);
+        write_be32(*resp_buf + off + 5, to_return);
+
+        // 4. Write CCs
+        fprintf(stderr, "DEBUG: GetCapability Request (Prop=0x%x, Count=%d). Returning %d commands:\n", property, propCount, to_return);
+        
+        size_t entry_off = off + 9;
+        for (uint32_t i = 0; i < to_return; ++i) {
+            uint32_t cc = impl_cc[start + i];
+            
+            // 1. Start with the Command Code in the lower 16 bits
+            uint32_t tpma_cc = (cc & 0x0000FFFFu); 
+
+            // 2. Look up handle count and shift into bits 25:24
+            if (cc >= TPM_CC_FIRST && (cc - TPM_CC_FIRST) < TPM_NUMBER_OF_CC) {
+                int handles = command_descriptors[cc - TPM_CC_FIRST].handle_num;
+                // Bits 25:24 are 'cHandles' (Command Handles)
+                tpma_cc |= ((uint32_t)(handles & 0x3) << 25);
+            }
+
+            fprintf(stderr, "  [%d] CC: 0x%04X -> TPMA: 0x%08X\n", i, cc, tpma_cc);
+            write_be32(*resp_buf + entry_off + i * 4, tpma_cc);
+        }
+
+        *resp_len = tpm_finalize_response(command, *resp_buf, body_len);
+        return TPM_RC_SUCCESS;
+    }
+    
+    // --- CAPABILITY: PROPERTIES ---
     if(capability == TPM_CAP_TPM_PROPERTIES)
     {
-        // Properties will be used by capabilities.
-        // NEEDS TO BE IN ORDER
         static const struct tagged_prop fixed_props[] = {
             { TPM_PT_FAMILY_INDICATOR,      0x322E3000 }, /* "2.0\0" */
             { TPM_PT_LEVEL,                 0x00000000 },
@@ -125,8 +277,8 @@ TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_l
             { TPM_PT_VENDOR_TPM_TYPE,       0x00000000 },
             { TPM_PT_FIRMWARE_VERSION_1,    0x00010000 },
             { TPM_PT_FIRMWARE_VERSION_2,    0x00000001 },
-            { TPM_PT_MAX_DIGEST,            0x00000040 }, //64? ( Need to check with igor, I guess he wrote this in the header file.)
-            { TPM_PT_TOTAL_COMMANDS,        0x00000008 }, // Number of commands implemented, only this one is needed for boot up.
+            { TPM_PT_MAX_DIGEST,            0x00000040 }, 
+            { TPM_PT_TOTAL_COMMANDS,        0x0000000D }, // Update Count!
         };
         const size_t NUM_FIXED = sizeof(fixed_props) / sizeof(fixed_props[0]);
 
@@ -138,15 +290,12 @@ TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_l
         }
 
         // find first implemented property whose code >= given property in the command.
-        // "If the property selects an unimplemented property, the next higher implemented property is returned."
-        // From section 30.2.1 of Part 3.
         uint32_t start = 0;
         while (start < NUM_FIXED && fixed_props[start].prop_ID < property) {
             start++;
         }
 
         uint32_t available;
-
         if (start < NUM_FIXED) {
             available = NUM_FIXED - start;
         } else {
@@ -155,151 +304,33 @@ TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_l
 
         uint32_t to_return;
         if (propCount == 0) {
-            // Caller wants all available properties
             to_return = (uint32_t)available;
         } else {
-            // Caller wants a specific number of properties
-            if (available < propCount) {
-                to_return = (uint32_t)available;
-            } else {
-                to_return = (uint32_t)propCount;
-            }
+            to_return = (available < propCount) ? (uint32_t)available : (uint32_t)propCount;
         }
 
         /* build body: moreData(1) + capability(4) + count(4) + entries */
         uint8_t moreData = (available > to_return) ? 1 : 0;
-        uint32_t body_len = 1 + 4 + 4 + to_return * 8; // 1 + capability + count + entries, 4 byte ID 4 byte Value = 8.
-        uint32_t total_len = (uint32_t)TPM_RESPONSE_HEADER_SIZE + body_len;
+        uint32_t body_len = 1 + 4 + 4 + to_return * 8; 
+        // uint32_t total_len = (uint32_t)TPM_RESPONSE_HEADER_SIZE + body_len;
 
-        if ((size_t)total_len > 4096) {
-            return TPM_RC_FAILURE;
-        }
-
-        /* write body (header will be written by tpm_sim_execute after the handler returns) */
         size_t off = TPM_RESPONSE_HEADER_SIZE;
         (*resp_buf)[off + 0] = moreData ? 0x01 : 0x00;
-        write_be32(*resp_buf + off + 1, capability);/* capability */
-        write_be32(*resp_buf + off + 5, to_return); // How many propery is being returned.
+        write_be32(*resp_buf + off + 1, capability);
+        write_be32(*resp_buf + off + 5, to_return);
 
-        // Write property and its value.
-        size_t entry_off = off + 9; /* 1 +4 +4 = 9 bytes offset after header */
+        size_t entry_off = off + 9; 
         for(uint32_t i = 0; i < to_return; ++i){
-            write_be32(*resp_buf + entry_off + (i*8), fixed_props[start + i].prop_ID); /* property */
-            write_be32(*resp_buf + entry_off + 4 +(i*8), fixed_props[start + i].value); /* its value */
+            write_be32(*resp_buf + entry_off + (i*8), fixed_props[start + i].prop_ID); 
+            write_be32(*resp_buf + entry_off + 4 +(i*8), fixed_props[start + i].value); 
         }
 
-        // Size is being set here for header later.
-        *resp_len = (size_t) total_len;
-
-        #if DEBUG == 1
-        printf("DBG: GetCapability(cap=0x%08X prop=0x%08X count=%u) -> more=%u returned=%u (start=%zu)\n",
-               capability, property, propCount, moreData, to_return, start);
-        printf("DBG: full response bytes =");
-        for (size_t i = 0; i < *resp_len; ++i) printf(" %02X", (*resp_buf)[i]);
-        printf("\n");
-        #endif
+        *resp_len = tpm_finalize_response(command, *resp_buf, body_len);
         return TPM_RC_SUCCESS;
     }
 
-    if(capability == TPM_CAP_COMMANDS){
-        static const uint32_t impl_cc[] = {
-            /* start with the standard lowest CC (TPM_CC_FIRST = 0x0000011F) */
-            TPM_CC_FIRST, /* 0x0000011F */
-            TPM_CC_HierarchyChangeAuth,
-            TPM_CC_CreatePrimary,
-            TPM_CC_SelfTest,
-            TPM_CC_Startup,
-            TPM_CC_StartAuthSession,
-            TPM_CC_GetCapability,
-            TPM_CC_GetRandom,
-            /* Add more implemented commands here in ascending order */
-        };
-        const size_t NUM_IMPL = sizeof(impl_cc) / sizeof(impl_cc[0]);
-
-        /* allocate resp_buf if needed */
-        if (*resp_buf == NULL) {
-            *resp_buf = malloc(4096);
-            if (!*resp_buf) return TPM_RC_FAILURE;
-            memset(*resp_buf, 0, 4096);
-        }
-
-        /* find first implemented command whose code >= property */
-        size_t start = 0;
-        while (start < NUM_IMPL && impl_cc[start] < property) {
-            start++;
-        }
-
-        size_t available;
-
-        if (start < NUM_IMPL) {
-            available = NUM_IMPL - start;
-        } else {
-            available = 0;
-        }
-
-        uint32_t to_return;
-
-        if (propCount == 0) {
-            // Caller wants all available properties
-            to_return = (uint32_t)available;
-        } else {
-            // Caller wants a specific number of properties
-            if (available < propCount) {
-                to_return = (uint32_t)available;
-            } else {
-                to_return = (uint32_t)propCount;
-            }
-        }
-
-        /* body: moreData(1) + capability(4) + count(4) + to_return * 4 (each TPMA_CC is 4 bytes) */
-        uint8_t moreData = (available > to_return) ? 1 : 0;
-        uint32_t body_len = 1 + 4 + 4 + to_return * 4;
-        uint32_t total_len = (uint32_t)TPM_RESPONSE_HEADER_SIZE + body_len;
-        if ((size_t)total_len > 4096) {
-            return TPM_RC_FAILURE;
-        }
-
-        size_t off = TPM_RESPONSE_HEADER_SIZE;
-        (*resp_buf)[off + 0] = moreData ? 0x01 : 0x00;
-        write_be32(*resp_buf + off + 1, capability);   /* echo capability */
-        write_be32(*resp_buf + off + 5, to_return);    /* count */
-
-        // From Section 8.9 of Part 2.
-        /* write each TPMA_CC (here we use a simple encoding: lower 16 bits = command index) */
-        size_t entry_off = off + 9; /* after moreData+capability+count */
-        for (uint32_t i = 0; i < to_return; ++i) {
-            uint32_t cc = impl_cc[start + i];
-            uint32_t tpma_cc = (cc & 0x0000FFFFu); /* minimal TPMA_CC: commandIndex in low 16 bits */
-            write_be32(*resp_buf + entry_off + i * 4, tpma_cc);
-        }
-
-        /* set resp_len (header writer will use this value) */
-        *resp_len = (size_t) total_len;
-
-        #if DEBUG == 1
-        printf("DBG: GetCapability(cap=0x%08X prop=0x%08X count=%u) -> more=%u returned=%u (start=%zu)\n",
-               capability, property, propCount, moreData, to_return, start);
-        printf("DBG: full response bytes =");
-        for (size_t i = 0; i < *resp_len; ++i) printf(" %02X", (*resp_buf)[i]);
-        printf("\n");
-        #endif
-
-        return TPM_RC_SUCCESS;
-
-    }
-
-    // TODO: Check later, throwing some errors(more like warnings bcs TPM works) while booting up.
+    // --- CAPABILITY: PCRS ---
     if (capability == TPM_CAP_PCRS){
-
-        /* Minimal TPML_PCR_SELECTION response:
-        * moreData(1) + capability(4) + TPML_PCR_SELECTION
-        * TPML_PCR_SELECTION: UINT32 count + count * TPMS_PCR_SELECTION
-        * TPMS_PCR_SELECTION: TPMI_ALG_HASH (UINT16) + sizeOfSelect (UINT8) + pcrSelect[sizeOfSelect]
-        *
-        * We'll return one selection: SHA256, sizeOfSelect=3, pcrSelect=0xFF 0xFF 0xFF (PCR 0..23)
-        */
-
-        /* Ensure resp buffer */
         if (*resp_buf == NULL) {
             *resp_buf = malloc(4096);
             if (!*resp_buf) return TPM_RC_FAILURE;
@@ -309,44 +340,29 @@ TPM_RC tpm_cc_getcapability(command *command, uint8_t **resp_buf, size_t *resp_l
         const uint32_t sel_count = 1;
         const uint16_t hash_alg = 0x000B; /* TPM_ALG_SHA256 */
         const uint8_t  sizeOfSelect = 3;
-        const uint8_t  pcrSelect[3] = { 0xFF, 0xFF, 0xFF }; /* PCR 0..23 selected */
+        const uint8_t  pcrSelect[3] = { 0xFF, 0xFF, 0xFF }; 
 
-        /* body length: moreData(1) + capability(4) + count(4) + for each selection (2 + 1 + sizeOfSelect) */
         uint32_t body_len = 1 + 4 + 4 + (uint32_t)( (2 + 1 + sizeOfSelect) * sel_count );
-        uint32_t total_len = TPM_RESPONSE_HEADER_SIZE + body_len;
-        if ((size_t)total_len > 4096) return TPM_RC_FAILURE;
 
         size_t off = TPM_RESPONSE_HEADER_SIZE;
-        (*resp_buf)[off + 0] = 0x00; /* moreData = NO */
-        write_be32(*resp_buf + off + 1, capability);    /* echo capability */
-        write_be32(*resp_buf + off + 5, (uint32_t)sel_count); /* TPML_PCR_SELECTION.count */
+        (*resp_buf)[off + 0] = 0x00; 
+        write_be32(*resp_buf + off + 1, capability);    
+        write_be32(*resp_buf + off + 5, (uint32_t)sel_count);
 
-        size_t entry_off = off + 9; /* after moreData + capability + count */
+        size_t entry_off = off + 9; 
 
-        /* Write TPMS_PCR_SELECTION */
-        write_be16(*resp_buf + entry_off + 0, hash_alg);        /* hash (UINT16, big-endian) */
-        (*resp_buf)[entry_off + 2] = sizeOfSelect;              /* sizeOfSelect (UINT8) */
-        memcpy(*resp_buf + entry_off + 3, pcrSelect, sizeOfSelect); /* pcrSelect[] */
+        write_be16(*resp_buf + entry_off + 0, hash_alg);        
+        (*resp_buf)[entry_off + 2] = sizeOfSelect;              
+        memcpy(*resp_buf + entry_off + 3, pcrSelect, sizeOfSelect); 
 
-        *resp_len = (size_t) total_len;
-
-        #if DEBUG == 1
-        printf("DBG: GetCapability(cap=TPM_CAP_PCRS prop=0x%08X count=%u) -> returns %u selection(s)\n",
-                property, propCount, (unsigned)sel_count);
-        printf("DBG: full response bytes =");
-        for (size_t i = 0; i < *resp_len; ++i) printf(" %02X", (*resp_buf)[i]);
-        printf("\n");
-        #endif
-
+        *resp_len = tpm_finalize_response(command, *resp_buf, body_len);
         return TPM_RC_SUCCESS;
-
     }
     else{
         printf("Capability didnt implemented yet.");
         return TPM_RC_COMMAND_CODE;
     }
 }
-
 
 /* --- Big-endian helpers --- */
 uint16_t read_be16(const uint8_t *p)
@@ -374,37 +390,223 @@ void write_be32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)(v & 0xFF);
 }
 
-uint16_t bits_to_bytes(uint16_t bits) {
-    return (bits + 7) >> 3;
+static uint16_t bits_to_bytes(uint16_t bits) {
+    return (bits + 7) / 8;
 }
 
 
 TPM_RC tpm_cc_startauthsession(command *command, uint8_t **resp_buf, size_t *resp_len)
 {
-    static uint32_t next_session_handle = 0x02000000;
-    size_t resp_size = 38;
+    TPM_RC result = TPM_RC_SUCCESS;
 
-    uint8_t *response_buffer = (uint8_t*) malloc(TPM_RESPONSE_HEADER_SIZE + resp_size);
-    if (!response_buffer) {
+    static uint32_t next_session_handle = 0x02000000;
+    next_session_handle++;   // generate new session handle
+
+    uint8_t nonce_tpm[32];
+    RAND_bytes(nonce_tpm, sizeof(nonce_tpm));
+
+    uint32_t param_size = 2 + sizeof(nonce_tpm);   // TPM2B_NONCE
+    size_t trailer_size = 2 + 1 + 2;               // nonce(0) + attrs + hmac(0)
+    size_t payload_size = 4 + 4 + param_size + trailer_size;
+
+    size_t total_len = TPM_RESPONSE_HEADER_SIZE + payload_size;
+
+    uint8_t *buffer = calloc(1, total_len);
+    if (!buffer)
+        return TPM_RC_FAILURE;
+
+    uint8_t *base = buffer;
+    uint8_t *ptr  = buffer + TPM_RESPONSE_HEADER_SIZE;  // skip header for now
+
+    // Handle
+    write_be32(ptr, next_session_handle);
+    ptr += 4;
+
+    // Parameter size
+    write_be32(ptr, param_size);
+    ptr += 4;
+
+    // NonceTPM (TPM2B_NONCE)
+    write_be16(ptr, sizeof(nonce_tpm));
+    ptr += 2;
+
+    memcpy(ptr, nonce_tpm, sizeof(nonce_tpm));
+    ptr += sizeof(nonce_tpm);
+
+    // Session area (empty for now)
+
+    write_be16(ptr, 0);   // nonce size = 0
+    ptr += 2;
+
+    *ptr = 0;             // sessionAttributes = 0
+    ptr += 1;
+
+    write_be16(ptr, 0);   // hmac size = 0
+    ptr += 2;
+
+
+    uint8_t *hdr = base;
+
+    // Tag must match request tag (NO_SESSIONS or SESSIONS)
+    write_be16(hdr, command->tag);
+    hdr += 2;
+
+    // Total response size
+    write_be32(hdr, total_len);
+    hdr += 4;
+
+    // Response code
+    write_be32(hdr, result);
+    hdr += 4;
+
+    *resp_buf = base;
+    *resp_len = total_len;
+
+    return result;
+}
+
+TPM_RC crypto_create_symmetric_object(OBJECT *object) {
+    TPMT_PUBLIC *public_area = &object->public_area;
+    TPMT_SENSITIVE *sensitive = &object->sensitive;
+    TPM_RC result = TPM_RC_SUCCESS;
+
+    fprintf(stderr, "DEBUG: crypto_create_symmetric_object - public_area->type = 0x%04X\n", public_area->type);
+    fflush(stderr);
+
+    sensitive->sensitive_type = public_area->type;
+    switch (public_area->type) {
+        case TPM_ALG_SYMCIPHER:
+            fprintf(stderr, "DEBUG: Creating symmetric cipher key\n");
+            fflush(stderr);
+            result = crypto_generate_symmetric_key(public_area, sensitive);
+            break;
+        case TPM_ALG_RSA:
+            fprintf(stderr, "DEBUG: RSA key requested but not implemented!\n");
+            fflush(stderr);
+            result = TPM_RC_FAILURE;
+            break;
+        default:
+            fprintf(stderr, "DEBUG: Unknown key type 0x%04X - returning failure\n", public_area->type);
+            fflush(stderr);
+            result = TPM_RC_FAILURE;
+            break;
+    }
+
+    if (result != TPM_RC_SUCCESS) {
+        return result;
+    }
+
+    // TODO: handle auth_value
+    sensitive->auth_value.size = 0; // not used for now
+
+    result = crypto_get_random_bytes(SHA256_DIGEST_SIZE, sensitive->seed_value.buffer, &sensitive->seed_value.size);
+    if (result != TPM_RC_SUCCESS) {
+        fprintf(stderr, "DEBUG: crypto_get_random_bytes failed with 0x%08X\n", result);
+        fflush(stderr);
+        return result;
+    }
+
+    if (public_area->type == TPM_ALG_SYMCIPHER || public_area->type == TPM_ALG_KEYEDHASH) {
+        result = crypto_compute_symmetric_unique(public_area, sensitive, &public_area->unique);
+        if (result != TPM_RC_SUCCESS) {
+            fprintf(stderr, "DEBUG: crypto_compute_symmetric_unique failed with 0x%08X\n", result);
+            fflush(stderr);
+        }
+    }
+
+    return result;
+}
+
+TPM_RC crypto_generate_symmetric_key(TPMT_PUBLIC *public_area, TPMT_SENSITIVE *sensitive) {
+    uint16_t key_bits = public_area->parameters.key_bits;
+    TPM_RC result;
+
+    fprintf(stderr, "DEBUG: crypto_generate_symmetric_key - key_bits = %u\n", key_bits);
+    fflush(stderr);
+
+    if ((key_bits % RADIX_BITS) != 0) { // check if key is a multiple of RADIX_BITS
+        fprintf(stderr, "DEBUG: Key size check failed - %u %% %u != 0\n", key_bits, RADIX_BITS);
+        fflush(stderr);
+        return TPM_RC_KEY_SIZE;
+    }
+
+    uint16_t bytes_needed = bits_to_bytes(key_bits);
+    fprintf(stderr, "DEBUG: Generating %u bytes of random data\n", bytes_needed);
+    fflush(stderr);
+
+    // TODO: check if a new key should be created or just imported (TPMS_SENSITIVE_CREATE)
+    result = crypto_get_random_bytes(bytes_needed, sensitive->sensitive.buffer, &sensitive->sensitive.size);
+    
+    fprintf(stderr, "DEBUG: crypto_get_random_bytes returned 0x%08X, size = %u\n", result, sensitive->sensitive.size);
+    fflush(stderr);
+
+    if (result != TPM_RC_SUCCESS) {
+        result = TPM_RC_FAILURE;
+    }
+    else if (sensitive->sensitive.size == 0) {
+        result = TPM_RC_NO_RESULT;
+    }
+    else {
+        result = TPM_RC_SUCCESS;
+    }
+
+    return result;
+}
+
+TPM_RC crypto_compute_symmetric_unique(TPMT_PUBLIC *public_area, TPMT_SENSITIVE *sensitive, TPMU_PUBLIC_ID *unique) {
+    TPM_RC result;
+    switch (public_area->name_algo) {
+        case TPM_ALG_SHA256:
+            result = crypto_compute_symmetric_unique_sha256(sensitive, unique->buffer, &unique->size);
+            break;
+        default:
+            result = TPM_RC_FAILURE;
+    }
+
+    return result;
+}
+
+TPM_RC crypto_compute_symmetric_unique_sha256(TPMT_SENSITIVE *sensitive, uint8_t *output, uint16_t *output_size) {
+    EVP_MD_CTX *mdctx;
+    unsigned int len = 0;
+
+    if(!sensitive || !output || !output_size) {
         return TPM_RC_FAILURE;
     }
 
-    response_buffer += TPM_RESPONSE_HEADER_SIZE; // skip response header; it will be filled later
+    mdctx = EVP_MD_CTX_new();
+    if (mdctx == NULL) return TPM_RC_FAILURE;
 
-    response_buffer[0] = (uint8_t) ((next_session_handle >> 24) & 0xFF);
-    response_buffer[1] = (uint8_t) ((next_session_handle >> 16) & 0xFF);
-    response_buffer[2] = (uint8_t) ((next_session_handle >> 8) & 0xFF);
-    response_buffer[3] = (uint8_t) (next_session_handle & 0xFF);
+    if (1 != EVP_DigestInit_ex(mdctx, EVP_sha256(), NULL)) {
+        EVP_MD_CTX_free(mdctx);
+        return TPM_RC_FAILURE;
+    }
 
-    response_buffer[4] = (uint8_t) ((SHA256_DIGEST_SIZE >> 8) & 0xFF);
-    response_buffer[5] = (uint8_t) (SHA256_DIGEST_SIZE & 0xFF);
+    if (1 != EVP_DigestUpdate(mdctx, sensitive->seed_value.buffer, sensitive->seed_value.size)) {
+        EVP_MD_CTX_free(mdctx);
+        return TPM_RC_FAILURE;
+    }
 
-    memset(response_buffer + 6, 0, SHA256_DIGEST_SIZE);
+    if (1 != EVP_DigestUpdate(mdctx, sensitive->sensitive.buffer, sensitive->sensitive.size)) {
+        EVP_MD_CTX_free(mdctx);
+        return TPM_RC_FAILURE;
+    }
 
-    *resp_buf = response_buffer - TPM_RESPONSE_HEADER_SIZE;
-    *resp_len = TPM_RESPONSE_HEADER_SIZE + resp_size;
+    if (1 != EVP_DigestFinal_ex(mdctx, output, &len)) {
+        EVP_MD_CTX_free(mdctx);
+        return TPM_RC_FAILURE;
+    }
+
+    EVP_MD_CTX_free(mdctx);
+    *output_size = (uint16_t)len;
 
     return TPM_RC_SUCCESS;
+}
+
+OBJECT* allocate_object(TPM_HANDLE *object_handle) {
+    *object_handle = (TPM_HANDLE) TPM_HANDLE_INIT + num_objects;
+    objects[num_objects].occupied = 1;
+    return objects + num_objects++;
 }
 
 TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_len)
@@ -417,19 +619,21 @@ TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_l
 
     cmd_off += TPM_HEADER_SIZE; // skip header
 
-    uint32_t hierarchy_handle = read_be32(cmd_data + cmd_off);
+    //uint32_t hierarchy_handle = read_be32(cmd_data + cmd_off);
     cmd_off += 4;
 
-    uint32_t auth_size = read_be32(cmd_data + cmd_off);
+    //uint32_t auth_size = read_be32(cmd_data + cmd_off);
     cmd_off += 4;
 
-    uint32_t session_handle = read_be32(cmd_data + cmd_off);
+    //uint32_t session_handle = read_be32(cmd_data + cmd_off);
     cmd_off += 4;
 
     uint16_t nonce_caller_size = read_be16(cmd_data + cmd_off);
     cmd_off += 2;
 
     uint8_t *nonce_caller = (uint8_t*) malloc(nonce_caller_size);
+    if (!nonce_caller) return TPM_RC_FAILURE;
+    
     for (int i = 0; i < nonce_caller_size; i++) {
         nonce_caller[i] = (uint8_t) (cmd_data + cmd_off)[i];
     }
@@ -442,6 +646,11 @@ TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_l
     cmd_off += 2;
 
     uint8_t *hmac_req = (uint8_t*) malloc(hmac_req_size);
+    if (!hmac_req) {
+        free(nonce_caller);
+        return TPM_RC_FAILURE;
+    }
+    
     for (int i = 0; i < hmac_req_size; i++) {
         hmac_req[i] = (uint8_t) (cmd_data + cmd_off)[i];
     }
@@ -451,6 +660,12 @@ TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_l
     cmd_off += 2;
 
     uint8_t *sensitive_req = (uint8_t*) malloc(sensitive_req_size);
+    if (!sensitive_req) {
+        free(nonce_caller);
+        free(hmac_req);
+        return TPM_RC_FAILURE;
+    }
+    
     for (int i = 0; i < sensitive_req_size; i++) {
         sensitive_req[i] = (uint8_t) (cmd_data + cmd_off)[i];
     }
@@ -459,8 +674,14 @@ TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_l
     // parse public_area
     TPM_HANDLE object_handle;
     OBJECT* new_object = allocate_object(&object_handle);
+    if (!new_object) {
+        free(nonce_caller);
+        free(hmac_req);
+        free(sensitive_req);
+        return TPM_RC_FAILURE;
+    }
 
-    uint16_t public_req_size = read_be16(cmd_data + cmd_off);
+    //uint16_t public_req_size = read_be16(cmd_data + cmd_off);
     cmd_off += 2;
 
     new_object->public_area.type = (TPMI_ALG_PUBLIC) read_be16(cmd_data + cmd_off);
@@ -489,24 +710,15 @@ TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_l
     new_object->public_area.parameters.mode = (TPMU_SYM_MODE) read_be16(cmd_data + cmd_off);
     cmd_off += 2;
 
-    #if DEBUG == 1
-    printf("public_area->type: %02X ", new_object->public_area.type >> 8);
-    printf("%02X\n", new_object->public_area.type);
-
-    printf("public_area.name_algo: %02X ", new_object->public_area.name_algo >> 8);
-    printf("%02X\n", new_object->public_area.name_algo);
-
-    printf("public_area.parameters.algorithm: %02X ", new_object->public_area.parameters.algorithm >> 8);
-    printf("%02X\n", new_object->public_area.parameters.algorithm);
-
-    printf("public_area.parameters.key_bits: %02X ", new_object->public_area.parameters.key_bits >> 8);
-    printf("%02X\n", new_object->public_area.parameters.key_bits);
-
-    printf("public_area.parameters.mode: %02X ", new_object->public_area.parameters.mode >> 8);
-    printf("%02X\n", new_object->public_area.parameters.mode);
-    #endif
-
     TPM_RC result = crypto_create_symmetric_object(new_object);
+    
+    // CHECK IF CRYPTO OPERATION FAILED
+    if (result != TPM_RC_SUCCESS) {
+        free(nonce_caller);
+        free(hmac_req);
+        free(sensitive_req);
+        return result;  // Return the failure immediately
+    }
 
     // create parameter area size field -- hardcoded for now
     uint32_t param_area_size = 2 + 50 + 2 + 47 + 2 + 32 + 8 + 32 + 2 + 34;
@@ -515,6 +727,9 @@ TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_l
     size_t response_size = TPM_RESPONSE_HEADER_SIZE + payload_size;
     uint8_t *response_buffer = (uint8_t*) malloc(response_size);
     if (!response_buffer) {
+        free(nonce_caller);
+        free(hmac_req);
+        free(sensitive_req);
         return TPM_RC_FAILURE;
     }
 
@@ -557,6 +772,13 @@ TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_l
     TPM2B_NAME name_struct;
     name_struct.size = SHA256_DIGEST_SIZE + 2;
     name_struct.name = (uint8_t*) malloc(name_struct.size);
+    if (!name_struct.name) {
+        free(nonce_caller);
+        free(hmac_req);
+        free(sensitive_req);
+        free(base_response_buffer);
+        return TPM_RC_FAILURE;
+    }
     name_struct.name[0] = (uint8_t) ((TPM_ALG_SHA256 >> 8) & 0xFF);
     name_struct.name[1] = (uint8_t) (TPM_ALG_SHA256 & 0xFF);
 
@@ -567,7 +789,7 @@ TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_l
     auth.session_attributes = session_attr_req;
     auth.hmac.size = SHA256_DIGEST_SIZE; // hmac is defined later
 
-    // fill in response buffe
+    // fill in response buffer
     size_t resp_off = 0;
     write_be32(response_buffer, generated_handle);
     resp_off += 4;
@@ -674,11 +896,20 @@ TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_l
     // rpHash = SHA256(responseCode || commandCode || responseParameters)
     size_t rp_buffer_size = param_area_size;
     uint8_t* rp_buffer = (uint8_t*) malloc(rp_buffer_size);
+    if (!rp_buffer) {
+        free(nonce_caller);
+        free(hmac_req);
+        free(sensitive_req);
+        free(name_struct.name);
+        free(base_response_buffer);
+        return TPM_RC_FAILURE;
+    }
     memcpy(rp_buffer, response_buffer + 8, rp_buffer_size); // ignore handle and parameterAreaSize
 
     uint8_t rp_hash[SHA256_DIGEST_SIZE];
+    // FIXED: Correct byte order for response code
     uint8_t rp_code[4] = {
-        (uint8_t) (result & 0xFF),
+        (uint8_t) ((result >> 24) & 0xFF),
         (uint8_t) ((result >> 16) & 0xFF),
         (uint8_t) ((result >> 8) & 0xFF),
         (uint8_t) (result & 0xFF)
@@ -695,36 +926,6 @@ TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_l
     SHA256_Update(&ctx, rp_buffer, rp_buffer_size);
     SHA256_Final(rp_hash, &ctx);
 
-    #if DEBUG == 1
-    printf("DBG: \n");
-    printf("rp_buffer: ");
-    for (int i = 0; i < rp_buffer_size; i++) {
-        if ((i + 1) % 16 == 0) {
-            printf("\n");
-        }
-        printf("%02X ", rp_buffer[i]);
-    }
-    printf("\n");
-
-    printf("rp_hash: ");
-    for (int i = 0; i < SHA256_DIGEST_SIZE; i++) {
-        printf("%02X ", rp_hash[i]);
-    }
-    printf("\n");
-
-    printf("auth.nonce.buffer: ");
-    for (int i = 0; i < SHA256_DIGEST_SIZE; i++) {
-        printf("%02X ", auth.nonce.buffer[i]);
-    }
-    printf("\n");
-
-    printf("nonce_caller (%d): ", nonce_caller_size);
-    for (int i = 0; i < nonce_caller_size; i++) {
-        printf("%02X ", nonce_caller[i]);
-    }
-    printf("\n");
-    #endif
-
     // HMAC_SHA256(sessionKey, rpHash || nonceTPM || nonceRequest || sessionAttributes)
     // assuming unbounded and unsalted session, with empty HMAC key:
     HMAC_CTX *hmac_ctx = HMAC_CTX_new();
@@ -736,14 +937,6 @@ TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_l
     unsigned int len = 0;
     HMAC_Final(hmac_ctx, auth.hmac.buffer, &len);  // 32 bytes for SHA256
     HMAC_CTX_free(hmac_ctx);
-
-    #if DEBUG == 1
-    printf("auth.hmac.buffer (%d): ", len);
-    for (int i = 0; i < len; i++) {
-        printf("%02X ", auth.hmac.buffer[i]);
-    }
-    printf("\n");
-    #endif
 
     write_be16(response_buffer + resp_off, auth.nonce.size);
     resp_off += 2;
@@ -764,101 +957,1374 @@ TPM_RC tpm_cc_createprimary(command *command, uint8_t **resp_buf, size_t *resp_l
     }
     resp_off += SHA256_DIGEST_SIZE;
 
+    uint8_t *hdr = base_response_buffer;
+
+    write_be16(hdr, command->tag);
+    hdr += 2;
+
+    write_be32(hdr, TPM_RESPONSE_HEADER_SIZE + payload_size);
+    hdr += 4;
+
+    write_be32(hdr, result);
+    hdr += 4;
+
     *resp_buf = base_response_buffer;
     *resp_len = TPM_RESPONSE_HEADER_SIZE + payload_size;
 
-    return result;
-}
-
-TPM_RC crypto_create_symmetric_object(OBJECT *object) {
-    TPMT_PUBLIC *public_area = &object->public_area;
-    TPMT_SENSITIVE *sensitive = &object->sensitive;
-    TPM_RC result = TPM_RC_SUCCESS;
-
-    sensitive->sensitive_type = public_area->type;
-    switch (public_area->type) {
-        case TPM_ALG_SYMCIPHER:
-            result = crypto_generate_symmetric_key(public_area, sensitive);
-            break;
-        default:
-            result = TPM_RC_FAILURE;
-            break;
-    }
-
-    if (result != TPM_RC_SUCCESS) {
-        return result;
-    }
-
-    // TODO: handle auth_value
-    sensitive->auth_value.size = 0; // not used for now
-
-    result = crypto_get_random_bytes(SHA256_DIGEST_SIZE, sensitive->seed_value.buffer, &sensitive->seed_value.size); // generate a random seed value (using SHA256 size by default for now)
-    if (result != TPM_RC_SUCCESS) {
-        return result;
-    }
-
-    if (public_area->type == TPM_ALG_SYMCIPHER || public_area->type == TPM_ALG_KEYEDHASH) {
-        crypto_compute_symmetric_unique(public_area, sensitive, &public_area->unique);
-    }
+    // Clean up allocated memory
+    free(nonce_caller);
+    free(hmac_req);
+    free(sensitive_req);
+    free(name_struct.name);
+    free(rp_buffer);
 
     return result;
 }
 
-TPM_RC crypto_generate_symmetric_key(TPMT_PUBLIC *public_area, TPMT_SENSITIVE *sensitive) {
-    uint16_t key_bits = public_area->parameters.key_bits;
-    TPM_RC result;
+TPM_RC tpm_cc_create(command *command, uint8_t **resp_buf, size_t *resp_len) {
+    // Force SESSIONS tag because we always append a session trailer
+    command->tag = TPM_ST_SESSIONS;
 
-    if ((key_bits % RADIX_BITS) != 0) { // check if key is a multiple of RADIX_BITS
-        return TPM_RC_KEY_SIZE;
+    // 1. Initialize Parsing Offsets
+    size_t off = TPM_HEADER_SIZE;
+    uint8_t *cmd_data = command->commandData;
+
+    // 2. Parse Parent Handle
+    // TPM2_Create has 1 handle (ParentHandle)
+    TPM_HANDLE parent_handle = read_be32(cmd_data + off);
+    (void)parent_handle; // Valid, but unused in this simulation
+    off += 4;
+
+    // 3. Parse Authorization Session (Conditional based on Tag)
+    uint8_t *nonce_caller = NULL;
+    uint16_t nonce_caller_size = 0;
+    uint8_t dummy_nonce[32] = {0};
+
+    if (command->tag == TPM_ST_SESSIONS) {
+        // Only read auth_size if the tag indicates sessions exist
+        uint32_t auth_size = read_be32(cmd_data + off);
+        off += 4; // Skip auth_size uint32
+
+        if (auth_size > 0) {
+            // Inside auth area: SessionHandle(4) + NonceSize(2) + Nonce(N) + Attributes(1) + HMAC(...)
+            // We just want to try and grab the Nonce for the response HMAC calculation
+            size_t auth_off = off + 4; // Skip SessionHandle
+            if (command->commandSize >= auth_off + 2) {
+                nonce_caller_size = read_be16(cmd_data + auth_off);
+                if (command->commandSize >= auth_off + 2 + nonce_caller_size) {
+                    nonce_caller = cmd_data + auth_off + 2;
+                }
+            }
+        }
+        off += auth_size; // Skip the entire authorization area
     }
 
-    // TODO: check if a new key should be created or just imported (TPMS_SENSITIVE_CREATE)
-    result = crypto_get_random_bytes(bits_to_bytes(key_bits), sensitive->sensitive.buffer, &sensitive->sensitive.size);
-    if (result != TPM_RC_SUCCESS) {
-        result = TPM_RC_FAILURE;
-    }
-    else if (sensitive->sensitive.size == 0) {
-        result = TPM_RC_NO_RESULT;
-    }
-    else {
-        result = TPM_RC_SUCCESS;
+    // Safety fallback for nonce
+    if (!nonce_caller) {
+        nonce_caller = dummy_nonce;
+        nonce_caller_size = 0;
     }
 
-    return result;
-}
+    // 4. Parse Parameters
+    // A. inSensitive (TPM2B_SENSITIVE_CREATE)
+    if (off + 2 > command->commandSize) return TPM_RC_INSUFFICIENT;
+    uint16_t in_sensitive_size = read_be16(cmd_data + off);
+    off += 2;
+    
+    // Inside inSensitive: userAuth (TPM2B_AUTH) + data (TPM2B_SENSITIVE_DATA)
+    if (off + 2 > command->commandSize) return TPM_RC_INSUFFICIENT;
+    uint16_t user_auth_size = read_be16(cmd_data + off);
+    off += 2;
+    
+    uint8_t user_auth[64];
+    memset(user_auth, 0, 64);
+    if(user_auth_size > 64) user_auth_size = 64; 
+    
+    if (off + user_auth_size > command->commandSize) return TPM_RC_INSUFFICIENT;
+    memcpy(user_auth, cmd_data + off, user_auth_size);
+    off += user_auth_size;
 
-TPM_RC crypto_compute_symmetric_unique(TPMT_PUBLIC *public_area, TPMT_SENSITIVE *sensitive, TPMU_PUBLIC_ID *unique) {
-    TPM_RC result;
-    switch (public_area->name_algo) {
-        case TPM_ALG_SHA256:
-            result = crypto_compute_symmetric_unique_sha256(sensitive, unique->buffer, &unique->size);
-            break;
-        default:
-            result = TPM_RC_FAILURE;
+    // Skip remaining sensitive data (the 'data' field)
+    // Total in_sensitive_size includes userAuth field and data field
+    // We processed 2 bytes (user_auth_size) + user_auth_size bytes.
+    int remaining_sensitive = in_sensitive_size - (2 + user_auth_size);
+    if (remaining_sensitive < 0) return TPM_RC_SIZE;
+    off += remaining_sensitive;
+
+    // B. inPublic (TPM2B_PUBLIC)
+    if (off + 2 > command->commandSize) return TPM_RC_INSUFFICIENT;
+    uint16_t in_public_size = read_be16(cmd_data + off);
+    off += 2;
+    
+    // Save pointer to public buffer for echoing back in response
+    uint8_t *in_public_buffer = cmd_data + off;
+    
+    // Peek at type to determine Key Bits for sensitive generation
+    size_t pub_cursor = off; 
+    if (pub_cursor + 2 > command->commandSize) return TPM_RC_INSUFFICIENT;
+    TPMI_ALG_PUBLIC type = read_be16(cmd_data + pub_cursor);
+    pub_cursor += 2; // Type
+    pub_cursor += 2; // NameAlg
+    pub_cursor += 4; // ObjectAttributes
+    
+    // Skip Auth Policy
+    if (pub_cursor + 2 > command->commandSize) return TPM_RC_INSUFFICIENT;
+    uint16_t policy_len = read_be16(cmd_data + pub_cursor);
+    pub_cursor += 2 + policy_len;
+    
+    // Parse Parameters based on Type
+    uint16_t key_bits = 128; // Default
+    
+    if (pub_cursor + 10 <= command->commandSize) { // Ensure enough bytes for parameters
+        if (type == TPM_ALG_RSA) {
+            // TPMS_RSA_PARMS: symmetric(2) + scheme(2) + keyBits(2) + exponent(4)
+            key_bits = read_be16(cmd_data + pub_cursor + 4);
+        }
+        else if (type == TPM_ALG_SYMCIPHER) {
+            // TPMS_SYMCIPHER_PARMS: sym(2) -> inside sym: alg(2) + keyBits(2) + mode(2)
+            // Actually, SymCipher body is TPMT_SYM_DEF_OBJECT.
+            // If algorithm is AES(6), then keybits is at offset 2.
+            key_bits = read_be16(cmd_data + pub_cursor + 2);
+        }
     }
 
-    return result;
-}
+    off += in_public_size;
+    
+    // Note: We ignore outsideInfo and creationPCR, but we must respect the buffer structure.
+    // Since we aren't reading them, we just stop parsing here.
 
-TPM_RC crypto_compute_symmetric_unique_sha256(TPMT_SENSITIVE *sensitive, uint8_t *output, uint16_t *output_size) {
-    SHA256_CTX sha256;
+    // 5. Execute Logic (Generate Sensitive Data)
+    TPMT_SENSITIVE sensitive_area;
+    sensitive_area.sensitive_type = type;
+    sensitive_area.auth_value.size = user_auth_size;
+    memcpy(sensitive_area.auth_value.buffer, user_auth, user_auth_size);
+    
+    sensitive_area.seed_value.size = 0; // Simplified
+    
+    // Calculate sensitive size (key bits / 8)
+    sensitive_area.sensitive.size = key_bits / 8;
+    if (sensitive_area.sensitive.size > 128) sensitive_area.sensitive.size = 128; // Safety cap
+    RAND_bytes(sensitive_area.sensitive.buffer, sensitive_area.sensitive.size);
 
-    if(!sensitive || !output || !output_size) {
-        return TPM_RC_FAILURE;
-    }
+    // 6. Construct Response Parameters
+    uint8_t params[2048];
+    uint8_t *p_ptr = params;
 
-    // unique = Hash(sensitive->seed_value || sensitive->sensitive)
-    SHA256_Init(&sha256);
-    SHA256_Update(&sha256, sensitive->seed_value.buffer, sensitive->seed_value.size);
-    SHA256_Update(&sha256, sensitive->sensitive.buffer, sensitive->sensitive.size);
-    SHA256_Final(output, &sha256);
-    *output_size = SHA256_DIGEST_SIZE;
+    // A. OutPrivate (TPM2B_PRIVATE)
+    // Structure: size(2) + buffer(N)
+    // We pack the TPMT_SENSITIVE into the buffer to simulate a private blob
+    uint8_t *priv_size_ptr = p_ptr; p_ptr += 2;
+    uint8_t *priv_start = p_ptr;
+
+    write_be16(p_ptr, sensitive_area.sensitive_type); p_ptr += 2;
+    write_be16(p_ptr, sensitive_area.auth_value.size); p_ptr += 2;
+    memcpy(p_ptr, sensitive_area.auth_value.buffer, sensitive_area.auth_value.size); p_ptr += sensitive_area.auth_value.size;
+    write_be16(p_ptr, sensitive_area.sensitive.size); p_ptr += 2;
+    memcpy(p_ptr, sensitive_area.sensitive.buffer, sensitive_area.sensitive.size); p_ptr += sensitive_area.sensitive.size;
+    
+    write_be16(priv_size_ptr, (uint16_t)(p_ptr - priv_start));
+
+    // B. OutPublic (TPM2B_PUBLIC)
+    write_be16(p_ptr, in_public_size); p_ptr += 2;
+    memcpy(p_ptr, in_public_buffer, in_public_size); p_ptr += in_public_size;
+
+    // C. Creation Data (TPM2B_CREATION_DATA)
+    write_be16(p_ptr, 15); p_ptr += 2;          
+    write_be32(p_ptr, 0); p_ptr += 4;           
+    write_be16(p_ptr, 0); p_ptr += 2;           
+    *p_ptr = 0; p_ptr += 1;                     
+    write_be16(p_ptr, TPM_ALG_NULL); p_ptr += 2;
+    write_be16(p_ptr, 0); p_ptr += 2;           
+    write_be16(p_ptr, 0); p_ptr += 2;           
+    write_be16(p_ptr, 0); p_ptr += 2;           
+
+    // D. Creation Hash (TPM2B_DIGEST)
+    write_be16(p_ptr, 0); p_ptr += 2; 
+
+    // E. Creation Ticket (TPMT_TK_CREATION)
+    write_be16(p_ptr, TPM_ST_CREATION); p_ptr += 2; 
+    write_be32(p_ptr, TPM_RH_OWNER); p_ptr += 4;    
+    write_be16(p_ptr, 0); p_ptr += 2;
+    
+    size_t param_len = p_ptr - params;
+
+    // 7. Calculate Response Hash & HMAC
+    uint8_t rp_hash[32];
+    uint8_t prefix[8];
+    write_be32(prefix, TPM_RC_SUCCESS);      
+    write_be32(prefix + 4, command->commandCode); 
+
+    EVP_MD_CTX *mdctx = EVP_MD_CTX_new();
+    EVP_DigestInit_ex(mdctx, EVP_sha256(), NULL);
+    EVP_DigestUpdate(mdctx, prefix, 8);
+    EVP_DigestUpdate(mdctx, params, param_len);
+    unsigned int hash_len = 0;
+    EVP_DigestFinal_ex(mdctx, rp_hash, &hash_len);
+    EVP_MD_CTX_free(mdctx);
+
+    // Session Data
+    uint8_t nonce_tpm[32];
+    RAND_bytes(nonce_tpm, 32);
+    uint8_t attribs = 0;
+
+    // HMAC
+    uint8_t hmac_sig[32];
+    EVP_MAC *mac = EVP_MAC_fetch(NULL, "HMAC", NULL);
+    EVP_MAC_CTX *mctx = EVP_MAC_CTX_new(mac);
+    OSSL_PARAM ossl_params[2];
+    ossl_params[0] = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST, (char*)"SHA256", 0);
+    ossl_params[1] = OSSL_PARAM_construct_end();
+
+    EVP_MAC_init(mctx, (const unsigned char*)"", 0, ossl_params); 
+    EVP_MAC_update(mctx, rp_hash, 32);
+    EVP_MAC_update(mctx, nonce_tpm, 32);
+    EVP_MAC_update(mctx, nonce_caller, nonce_caller_size);
+    EVP_MAC_update(mctx, &attribs, 1);
+    size_t mac_out_len = 0;
+    EVP_MAC_final(mctx, hmac_sig, &mac_out_len, sizeof(hmac_sig));
+    EVP_MAC_CTX_free(mctx);
+    EVP_MAC_free(mac);
+
+    // 8. Construct Final Buffer
+    size_t trailer_len = 2 + 32 + 1 + 2 + 32; 
+    
+    // Total = Header(10) + ParamSize(4) + Params + Trailer
+    size_t total_len = TPM_RESPONSE_HEADER_SIZE + 4 + param_len + trailer_len;
+
+    uint8_t *buffer = calloc(1, total_len + 32);
+    uint8_t *r = buffer;
+
+    // Header
+    // NOTE: When returning parameters, we usually set the tag to TPM_ST_SESSIONS 
+    // to indicate the presence of the authentication trailer.
+    write_be16(r, TPM_ST_SESSIONS); r += 2;
+    write_be32(r, (uint32_t)total_len); r += 4;
+    write_be32(r, TPM_RC_SUCCESS); r += 4;
+
+    // Parameter Size (UINT32)
+    write_be32(r, (uint32_t)param_len); r += 4;
+
+    // Parameters
+    memcpy(r, params, param_len); r += param_len;
+
+    // Session Trailer
+    write_be16(r, 32); r += 2;              
+    memcpy(r, nonce_tpm, 32); r += 32;      
+    *r = attribs; r += 1;                   
+    write_be16(r, 32); r += 2;              
+    memcpy(r, hmac_sig, 32); r += 32;       
+
+    *resp_buf = buffer;
+    *resp_len = total_len;
 
     return TPM_RC_SUCCESS;
 }
 
-OBJECT* allocate_object(TPM_HANDLE *object_handle) {
-    *object_handle = (TPM_HANDLE) TPM_HANDLE_INIT + num_objects;
-    objects[num_objects].occupied = 1;
-    return objects + num_objects++;
+TPM_RC tpm_cc_flushcontext(command *command, uint8_t **resp_buf, size_t *resp_len) {
+    if (command->commandSize < 14) return TPM_RC_INSUFFICIENT;
+
+    TPM_HANDLE flush_handle = read_be32(command->commandData + TPM_HEADER_SIZE);
+
+    if ((flush_handle & 0xFF000000) == 0x80000000) {
+        uint32_t index = flush_handle & 0x00FFFFFF;
+        if (index < 256) {
+            // Mark slot as free
+            objects[index].occupied = 0; 
+            memset(&objects[index], 0, sizeof(OBJECT));
+        }
+    }
+
+    uint8_t *buffer = calloc(1, TPM_RESPONSE_HEADER_SIZE + 32);
+    size_t total_len = tpm_finalize_response(command, buffer, 0);
+
+    *resp_buf = buffer;
+    *resp_len = total_len;
+
+    return TPM_RC_SUCCESS;
+}
+
+// Add these logic blocks
+
+// --- Context Save ---
+TPM_RC tpm_cc_contextsave(command *command, uint8_t **resp_buf, size_t *resp_len) {
+    // 1. Get the handle to save (It's in the handles array parsed by core)
+    TPM_HANDLE handle = command->handles[0];
+    
+    // 2. Find the object in our array
+    // Note: In a real TPM we'd check permissions, etc.
+    // Handles are 0x8000xxxx or 0x81xxxxxx.
+    // For simulation, we assume transient handles 0x800000xx map to index xx
+    uint32_t index = handle & 0x0000FFFF;
+    if (index >= 256 || objects[index].occupied == 0) {
+        return TPM_RC_FAILURE; // Object not found
+    }
+
+    // 3. Construct TPMS_CONTEXT structure
+    // Structure: sequence(8) + savedHandle(4) + hierarchy(4) + blobSize(2) + blob(N)
+    
+    uint16_t blob_size = sizeof(OBJECT);
+    uint32_t payload_size = 8 + 4 + 4 + 2 + blob_size;
+    size_t total_len = TPM_RESPONSE_HEADER_SIZE + payload_size;
+
+    uint8_t *buffer = calloc(1, total_len);
+    if (!buffer) return TPM_RC_FAILURE;
+    uint8_t *ptr = buffer;
+
+    // Header
+    write_be16(ptr, TPM_ST_NO_SESSIONS); ptr += 2;
+    write_be32(ptr, (uint32_t)total_len); ptr += 4;
+    write_be32(ptr, TPM_RC_SUCCESS); ptr += 4;
+
+    // Body
+    write_be32(ptr, 0); ptr += 4;                   // sequence
+    write_be32(ptr, 0); ptr += 4;                   // savedHandle (dummy)
+    write_be32(ptr, handle); ptr += 4;              // Actual Handle (Preserve for tools)
+    write_be32(ptr, objects[index].hierarchy); ptr += 4; // Hierarchy
+    write_be16(ptr, blob_size); ptr += 2;           // blobSize
+    memcpy(ptr, &objects[index], blob_size); ptr += blob_size; // blob
+
+    *resp_buf = buffer;
+    *resp_len = total_len;
+    
+    // FIX: Force the main loop to use NO_SESSIONS tag for the response
+    command->tag = TPM_ST_NO_SESSIONS; 
+    
+    return TPM_RC_SUCCESS;
+}
+
+TPM_RC tpm_cc_load(command *command, uint8_t **resp_buf, size_t *resp_len) {
+    size_t cmd_off = 0;
+    uint8_t *cmd_data = command->commandData;
+    
+    cmd_off += TPM_HEADER_SIZE; // skip header (10 bytes)
+    
+    // Parse parent handle (already parsed in command->handles[0])
+    TPM_HANDLE parent_handle = command->handles[0];
+    
+    fprintf(stderr, "DEBUG: Load - parent_handle = 0x%08X\n", parent_handle);
+    fflush(stderr);
+    
+    // Skip the handle in the command buffer (4 bytes)
+    cmd_off += 4;
+    
+    fprintf(stderr, "DEBUG: Load - cmd_off after header+handle = %zu\n", cmd_off);
+    fflush(stderr);
+    
+    // Find the parent object
+    OBJECT *parent = NULL;
+    
+    if (parent_handle >= TPM_HANDLE_INIT && parent_handle < TPM_HANDLE_INIT + 256) {
+        size_t idx = parent_handle - TPM_HANDLE_INIT;
+        fprintf(stderr, "DEBUG: Load - looking for object at index %zu\n", idx);
+        fflush(stderr);
+        
+        if (idx < 256 && objects[idx].occupied) {
+            parent = &objects[idx];
+            fprintf(stderr, "DEBUG: Load - found parent object at index %zu\n", idx);
+            fflush(stderr);
+        }
+    }
+    
+    if (!parent) {
+        fprintf(stderr, "ERROR: Parent handle 0x%08X not found\n", parent_handle);
+        fflush(stderr);
+        return TPM_RC_FAILURE;
+    }
+    
+    // Parse session info BEFORE skipping
+    uint8_t *nonce_caller = NULL;
+    uint16_t nonce_caller_size = 0;
+    uint8_t session_attr_req = 0;
+    
+    // Skip session area (if TPM_ST_SESSIONS)
+    if (command->tag == TPM_ST_SESSIONS) {
+        fprintf(stderr, "DEBUG: Load - parsing session area at offset %zu\n", cmd_off);
+        fflush(stderr);
+        
+        // Safety check before reading auth size
+        if (cmd_off + 4 > command->commandSize) {
+            fprintf(stderr, "ERROR: Not enough data for auth size\n");
+            fflush(stderr);
+            return TPM_RC_INSUFFICIENT;
+        }
+        
+        uint32_t auth_size = read_be32(cmd_data + cmd_off);
+        fprintf(stderr, "DEBUG: Load - auth_size = %u\n", auth_size);
+        fflush(stderr);
+        
+        size_t auth_start = cmd_off + 4;
+        cmd_off += 4;
+        
+        // Safety check
+        if (cmd_off + auth_size > command->commandSize) {
+            fprintf(stderr, "ERROR: Auth size %u exceeds remaining buffer (cmd_off=%zu, commandSize=%u)\n", 
+                    auth_size, cmd_off, command->commandSize);
+            fflush(stderr);
+            return TPM_RC_INSUFFICIENT;
+        }
+        
+        // Parse session data for HMAC calculation later
+        size_t sess_off = auth_start;
+        //uint32_t session_handle = read_be32(cmd_data + sess_off);
+        sess_off += 4;
+        
+        nonce_caller_size = read_be16(cmd_data + sess_off);
+        sess_off += 2;
+        
+        nonce_caller = malloc(nonce_caller_size);
+        if (!nonce_caller) {
+            return TPM_RC_FAILURE;
+        }
+        memcpy(nonce_caller, cmd_data + sess_off, nonce_caller_size);
+        sess_off += nonce_caller_size;
+        
+        session_attr_req = cmd_data[sess_off];
+        sess_off += 1;
+        
+        uint16_t hmac_req_size = read_be16(cmd_data + sess_off);
+        sess_off += 2;
+        // Skip hmac from request
+        sess_off += hmac_req_size;
+        
+        cmd_off += auth_size; // skip entire auth area
+    }
+    
+    fprintf(stderr, "DEBUG: Load - cmd_off after session = %zu, commandSize = %u\n", 
+            cmd_off, command->commandSize);
+    fflush(stderr);
+    
+    // Safety check before reading private size
+    if (cmd_off + 2 > command->commandSize) {
+        fprintf(stderr, "ERROR: Not enough data for private size\n");
+        fflush(stderr);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_INSUFFICIENT;
+    }
+    
+    // Parse TPM2B_PRIVATE (inPrivate)
+    uint16_t private_size = read_be16(cmd_data + cmd_off);
+    cmd_off += 2;
+    
+    fprintf(stderr, "DEBUG: Load - private_size = %u\n", private_size);
+    fflush(stderr);
+    
+    // Safety check
+    if (cmd_off + private_size > command->commandSize) {
+        fprintf(stderr, "ERROR: Private size %u exceeds command buffer (cmd_off=%zu, commandSize=%u)\n",
+                private_size, cmd_off, command->commandSize);
+        fflush(stderr);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_INSUFFICIENT;
+    }
+    
+    //uint8_t *private_data = cmd_data + cmd_off;
+    cmd_off += private_size;
+    
+    // Safety check before reading public size
+    if (cmd_off + 2 > command->commandSize) {
+        fprintf(stderr, "ERROR: Not enough data for public size\n");
+        fflush(stderr);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_INSUFFICIENT;
+    }
+    
+    // Parse TPM2B_PUBLIC (inPublic)
+    uint16_t public_size = read_be16(cmd_data + cmd_off);
+    cmd_off += 2;
+    
+    fprintf(stderr, "DEBUG: Load - public_size = %u\n", public_size);
+    fflush(stderr);
+    
+    // Safety check
+    if (cmd_off + public_size > command->commandSize) {
+        fprintf(stderr, "ERROR: Public size %u exceeds command buffer (cmd_off=%zu, commandSize=%u)\n",
+                public_size, cmd_off, command->commandSize);
+        fflush(stderr);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_INSUFFICIENT;
+    }
+    
+    // Allocate new object
+    TPM_HANDLE object_handle;
+    OBJECT *new_object = allocate_object(&object_handle);
+    if (!new_object) {
+        fprintf(stderr, "ERROR: Failed to allocate new object\n");
+        fflush(stderr);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_FAILURE;
+    }
+    
+    fprintf(stderr, "DEBUG: Load - allocated new object at handle 0x%08X\n", object_handle);
+    fflush(stderr);
+    
+    // Parse public area into new object
+    size_t pub_off = 0;
+    
+    if (pub_off + 2 > public_size) {
+        fprintf(stderr, "ERROR: Public area too small for type\n");
+        fflush(stderr);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_INSUFFICIENT;
+    }
+    new_object->public_area.type = read_be16(cmd_data + cmd_off + pub_off);
+    pub_off += 2;
+    
+    if (pub_off + 2 > public_size) {
+        fprintf(stderr, "ERROR: Public area too small for name_algo\n");
+        fflush(stderr);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_INSUFFICIENT;
+    }
+    new_object->public_area.name_algo = read_be16(cmd_data + cmd_off + pub_off);
+    pub_off += 2;
+    
+    if (pub_off + 4 > public_size) {
+        fprintf(stderr, "ERROR: Public area too small for object_attr\n");
+        fflush(stderr);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_INSUFFICIENT;
+    }
+    new_object->public_area.object_attr = read_be32(cmd_data + cmd_off + pub_off);
+    pub_off += 4;
+    
+    if (pub_off + 2 > public_size) {
+        fprintf(stderr, "ERROR: Public area too small for auth_policy size\n");
+        fflush(stderr);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_INSUFFICIENT;
+    }
+    new_object->public_area.auth_policy.size = read_be16(cmd_data + cmd_off + pub_off);
+    pub_off += 2;
+    
+    fprintf(stderr, "DEBUG: Load - auth_policy.size = %u\n", new_object->public_area.auth_policy.size);
+    fflush(stderr);
+    
+    if (pub_off + new_object->public_area.auth_policy.size > public_size) {
+        fprintf(stderr, "ERROR: Public area too small for auth_policy buffer\n");
+        fflush(stderr);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_INSUFFICIENT;
+    }
+    
+    for (int i = 0; i < new_object->public_area.auth_policy.size; i++) {
+        new_object->public_area.auth_policy.buffer[i] = cmd_data[cmd_off + pub_off + i];
+    }
+    pub_off += new_object->public_area.auth_policy.size;
+    
+    if (pub_off + 2 > public_size) {
+        fprintf(stderr, "ERROR: Public area too small for algorithm\n");
+        fflush(stderr);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_INSUFFICIENT;
+    }
+    new_object->public_area.parameters.algorithm = read_be16(cmd_data + cmd_off + pub_off);
+    pub_off += 2;
+    
+    if (pub_off + 2 > public_size) {
+        fprintf(stderr, "ERROR: Public area too small for key_bits\n");
+        fflush(stderr);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_INSUFFICIENT;
+    }
+    new_object->public_area.parameters.key_bits = read_be16(cmd_data + cmd_off + pub_off);
+    pub_off += 2;
+    
+    if (pub_off + 2 > public_size) {
+        fprintf(stderr, "ERROR: Public area too small for mode\n");
+        fflush(stderr);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_INSUFFICIENT;
+    }
+    new_object->public_area.parameters.mode = read_be16(cmd_data + cmd_off + pub_off);
+    pub_off += 2;
+    
+    if (pub_off + 2 > public_size) {
+        fprintf(stderr, "ERROR: Public area too small for unique size\n");
+        fflush(stderr);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_INSUFFICIENT;
+    }
+    new_object->public_area.unique.size = read_be16(cmd_data + cmd_off + pub_off);
+    pub_off += 2;
+    
+    fprintf(stderr, "DEBUG: Load - unique.size = %u\n", new_object->public_area.unique.size);
+    fflush(stderr);
+    
+    if (pub_off + new_object->public_area.unique.size > public_size) {
+        fprintf(stderr, "ERROR: Public area too small for unique buffer\n");
+        fflush(stderr);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_INSUFFICIENT;
+    }
+    
+    for (int i = 0; i < new_object->public_area.unique.size; i++) {
+        new_object->public_area.unique.buffer[i] = cmd_data[cmd_off + pub_off + i];
+    }
+    pub_off += new_object->public_area.unique.size;
+    
+    // TODO: Decrypt and unmarshal private area into new_object->sensitive
+    // For now, we'll skip this for simplicity
+    
+    new_object->hierarchy = parent->hierarchy;
+    new_object->occupied = 1;
+    
+    fprintf(stderr, "DEBUG: Load - created object with handle 0x%08X\n", object_handle);
+    fflush(stderr);
+    
+    // Build response
+    // Calculate name
+    uint8_t name_buffer[SHA256_DIGEST_SIZE + 2];
+    name_buffer[0] = (new_object->public_area.name_algo >> 8) & 0xFF;
+    name_buffer[1] = new_object->public_area.name_algo & 0xFF;
+    
+    // Hash the public area to create name
+    SHA256_CTX sha_ctx;
+    SHA256_Init(&sha_ctx);
+    
+    // Create temp buffer with marshaled public area
+    uint8_t pub_marshal[512];
+    size_t pub_marshal_size = 0;
+    write_be16(pub_marshal + pub_marshal_size, new_object->public_area.type);
+    pub_marshal_size += 2;
+    write_be16(pub_marshal + pub_marshal_size, new_object->public_area.name_algo);
+    pub_marshal_size += 2;
+    write_be32(pub_marshal + pub_marshal_size, new_object->public_area.object_attr);
+    pub_marshal_size += 4;
+    write_be16(pub_marshal + pub_marshal_size, new_object->public_area.auth_policy.size);
+    pub_marshal_size += 2;
+    memcpy(pub_marshal + pub_marshal_size, new_object->public_area.auth_policy.buffer, 
+           new_object->public_area.auth_policy.size);
+    pub_marshal_size += new_object->public_area.auth_policy.size;
+    write_be16(pub_marshal + pub_marshal_size, new_object->public_area.parameters.algorithm);
+    pub_marshal_size += 2;
+    write_be16(pub_marshal + pub_marshal_size, new_object->public_area.parameters.key_bits);
+    pub_marshal_size += 2;
+    write_be16(pub_marshal + pub_marshal_size, new_object->public_area.parameters.mode);
+    pub_marshal_size += 2;
+    write_be16(pub_marshal + pub_marshal_size, new_object->public_area.unique.size);
+    pub_marshal_size += 2;
+    memcpy(pub_marshal + pub_marshal_size, new_object->public_area.unique.buffer, 
+           new_object->public_area.unique.size);
+    pub_marshal_size += new_object->public_area.unique.size;
+    
+    SHA256_Update(&sha_ctx, pub_marshal, pub_marshal_size);
+    SHA256_Final(name_buffer + 2, &sha_ctx);
+    
+    uint16_t name_size = SHA256_DIGEST_SIZE + 2;
+    
+    // Calculate parameter size (just the name for Load)
+    uint32_t param_area_size = 2 + name_size;
+    
+    // Calculate response size
+    size_t auth_area_size = 0;
+    if (command->tag == TPM_ST_SESSIONS) {
+        auth_area_size = 2 + 32 + 1 + 2 + 32; // nonce + attr + hmac
+    }
+    
+    size_t payload_size = 4 + 4 + param_area_size + auth_area_size; // handle + paramSize + params + auth
+    size_t response_size = TPM_RESPONSE_HEADER_SIZE + payload_size;
+    
+    uint8_t *response_buffer = malloc(response_size);
+    if (!response_buffer) {
+        fprintf(stderr, "ERROR: Failed to allocate response buffer\n");
+        fflush(stderr);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_FAILURE;
+    }
+    
+    uint8_t *base_response_buffer = response_buffer;
+    response_buffer += TPM_RESPONSE_HEADER_SIZE;
+    
+    size_t resp_off = 0;
+    
+    // Write handle
+    write_be32(response_buffer + resp_off, object_handle);
+    resp_off += 4;
+    
+    // Write parameter size
+    write_be32(response_buffer + resp_off, param_area_size);
+    resp_off += 4;
+    
+    // Write name
+    write_be16(response_buffer + resp_off, name_size);
+    resp_off += 2;
+    memcpy(response_buffer + resp_off, name_buffer, name_size);
+    resp_off += name_size;
+    
+    // Write auth area if sessions
+    if (command->tag == TPM_ST_SESSIONS) {
+        // Generate nonce TPM
+        TPMS_AUTH_RESPONSE auth;
+        auth.nonce.size = SHA256_DIGEST_SIZE;
+        RAND_bytes(auth.nonce.buffer, 32);
+        auth.session_attributes = session_attr_req;
+        auth.hmac.size = SHA256_DIGEST_SIZE;
+        
+        // rpHash = SHA256(responseCode || commandCode || responseParameters)
+        uint8_t rp_hash[SHA256_DIGEST_SIZE];
+        uint8_t rp_code[4] = {
+            (uint8_t) ((TPM_RC_SUCCESS >> 24) & 0xFF),
+            (uint8_t) ((TPM_RC_SUCCESS >> 16) & 0xFF),
+            (uint8_t) ((TPM_RC_SUCCESS >> 8) & 0xFF),
+            (uint8_t) (TPM_RC_SUCCESS & 0xFF)
+        };
+        uint8_t cmd_code[4] = {
+            (uint8_t) ((command->commandCode >> 24) & 0xFF),
+            (uint8_t) ((command->commandCode >> 16) & 0xFF),
+            (uint8_t) ((command->commandCode >> 8) & 0xFF),
+            (uint8_t) (command->commandCode & 0xFF)
+        };
+        
+        SHA256_Init(&sha_ctx);
+        SHA256_Update(&sha_ctx, rp_code, 4);
+        SHA256_Update(&sha_ctx, cmd_code, 4);
+        SHA256_Update(&sha_ctx, response_buffer + 8, param_area_size); // response parameters
+        SHA256_Final(rp_hash, &sha_ctx);
+        
+        // HMAC_SHA256(sessionKey, rpHash || nonceTPM || nonceCaller || sessionAttributes)
+        // Using empty key for password/unbounded session
+        HMAC_CTX *hmac_ctx = HMAC_CTX_new();
+        HMAC_Init_ex(hmac_ctx, "", 0, EVP_sha256(), NULL);
+        HMAC_Update(hmac_ctx, rp_hash, SHA256_DIGEST_SIZE);
+        HMAC_Update(hmac_ctx, auth.nonce.buffer, SHA256_DIGEST_SIZE);
+        HMAC_Update(hmac_ctx, nonce_caller, nonce_caller_size);
+        HMAC_Update(hmac_ctx, &session_attr_req, 1);
+        unsigned int len = 0;
+        HMAC_Final(hmac_ctx, auth.hmac.buffer, &len);
+        HMAC_CTX_free(hmac_ctx);
+        
+        // Write session response
+        write_be16(response_buffer + resp_off, auth.nonce.size);
+        resp_off += 2;
+        memcpy(response_buffer + resp_off, auth.nonce.buffer, SHA256_DIGEST_SIZE);
+        resp_off += SHA256_DIGEST_SIZE;
+        
+        response_buffer[resp_off] = (uint8_t)(auth.session_attributes & 0xFF);
+        resp_off++;
+        
+        write_be16(response_buffer + resp_off, auth.hmac.size);
+        resp_off += 2;
+        memcpy(response_buffer + resp_off, auth.hmac.buffer, SHA256_DIGEST_SIZE);
+        resp_off += SHA256_DIGEST_SIZE;
+    }
+    
+    // Write header
+    uint8_t *hdr = base_response_buffer;
+    write_be16(hdr, command->tag);
+    hdr += 2;
+    write_be32(hdr, TPM_RESPONSE_HEADER_SIZE + payload_size);
+    hdr += 4;
+    write_be32(hdr, TPM_RC_SUCCESS);
+    hdr += 4;
+    
+    *resp_buf = base_response_buffer;
+    *resp_len = TPM_RESPONSE_HEADER_SIZE + payload_size;
+    
+    if (nonce_caller) free(nonce_caller);
+    
+    fprintf(stderr, "DEBUG: Load - response created successfully, size = %zu\n", *resp_len);
+    fflush(stderr);
+    
+    return TPM_RC_SUCCESS;
+}
+TPM_RC tpm_cc_encryptdecrypt(command *command, uint8_t **resp_buf, size_t *resp_len) {
+    size_t cmd_off = 0;
+    uint8_t *cmd_data = command->commandData;
+    
+    cmd_off += TPM_HEADER_SIZE; // skip header
+    
+    // Parse key handle (already in command->handles[0])
+    TPM_HANDLE key_handle = command->handles[0];
+    
+    fprintf(stderr, "DEBUG: EncryptDecrypt - key_handle = 0x%08X\n", key_handle);
+    fflush(stderr);
+    
+    // Find the key object
+    OBJECT *key_object = NULL;
+    if (key_handle >= TPM_HANDLE_INIT && key_handle < TPM_HANDLE_INIT + 256) {
+        size_t idx = key_handle - TPM_HANDLE_INIT;
+        if (idx < 256 && objects[idx].occupied) {
+            key_object = &objects[idx];
+        }
+    }
+    
+    if (!key_object) {
+        fprintf(stderr, "ERROR: Key handle 0x%08X not found\n", key_handle);
+        fflush(stderr);
+        return TPM_RC_FAILURE;
+    }
+    
+    // Skip handle in command buffer
+    cmd_off += 4;
+    
+    // Parse session info if present
+    uint8_t *nonce_caller = NULL;
+    uint16_t nonce_caller_size = 0;
+    uint8_t session_attr_req = 0;
+    
+    if (command->tag == TPM_ST_SESSIONS) {
+        fprintf(stderr, "DEBUG: EncryptDecrypt - parsing session area\n");
+        fflush(stderr);
+        
+        if (cmd_off + 4 > command->commandSize) {
+            fprintf(stderr, "ERROR: Not enough data for auth size\n");
+            fflush(stderr);
+            return TPM_RC_INSUFFICIENT;
+        }
+        
+        uint32_t auth_size = read_be32(cmd_data + cmd_off);
+        fprintf(stderr, "DEBUG: EncryptDecrypt - auth_size = %u\n", auth_size);
+        fflush(stderr);
+        
+        size_t auth_start = cmd_off + 4;
+        cmd_off += 4;
+        
+        if (cmd_off + auth_size > command->commandSize) {
+            fprintf(stderr, "ERROR: Auth size exceeds buffer\n");
+            fflush(stderr);
+            return TPM_RC_INSUFFICIENT;
+        }
+        
+        // Parse session data
+        size_t sess_off = auth_start;
+        //uint32_t session_handle = read_be32(cmd_data + sess_off);
+        sess_off += 4;
+        
+        nonce_caller_size = read_be16(cmd_data + sess_off);
+        sess_off += 2;
+        
+        nonce_caller = malloc(nonce_caller_size);
+        if (!nonce_caller) {
+            return TPM_RC_FAILURE;
+        }
+        memcpy(nonce_caller, cmd_data + sess_off, nonce_caller_size);
+        sess_off += nonce_caller_size;
+        
+        session_attr_req = cmd_data[sess_off];
+        sess_off += 1;
+        
+        uint16_t hmac_size = read_be16(cmd_data + sess_off);
+        sess_off += 2;
+        sess_off += hmac_size;
+        
+        cmd_off += auth_size;
+    }
+    
+    fprintf(stderr, "DEBUG: EncryptDecrypt - cmd_off after session = %zu\n", cmd_off);
+    fflush(stderr);
+    
+    // Parse TPMI_YES_NO decrypt (1 byte)
+    if (cmd_off + 1 > command->commandSize) {
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_INSUFFICIENT;
+    }
+    uint8_t decrypt = cmd_data[cmd_off];
+    cmd_off += 1;
+    
+    fprintf(stderr, "DEBUG: EncryptDecrypt - decrypt = %u (0=encrypt, 1=decrypt)\n", decrypt);
+    fflush(stderr);
+    
+    // Parse TPMI_ALG_SYM_MODE mode (2 bytes)
+    if (cmd_off + 2 > command->commandSize) {
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_INSUFFICIENT;
+    }
+    uint16_t mode = read_be16(cmd_data + cmd_off);
+    cmd_off += 2;
+    
+    fprintf(stderr, "DEBUG: EncryptDecrypt - mode = 0x%04X\n", mode);
+    fflush(stderr);
+    
+    // Parse TPM2B_IV ivIn (2 bytes size + data)
+    if (cmd_off + 2 > command->commandSize) {
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_INSUFFICIENT;
+    }
+    uint16_t iv_size = read_be16(cmd_data + cmd_off);
+    cmd_off += 2;
+    
+    fprintf(stderr, "DEBUG: EncryptDecrypt - iv_size = %u\n", iv_size);
+    fflush(stderr);
+    
+    if (cmd_off + iv_size > command->commandSize) {
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_INSUFFICIENT;
+    }
+    uint8_t *iv_in = cmd_data + cmd_off;
+    cmd_off += iv_size;
+    
+    // Parse TPM2B_MAX_BUFFER inData (2 bytes size + data)
+    if (cmd_off + 2 > command->commandSize) {
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_INSUFFICIENT;
+    }
+    uint16_t in_data_size = read_be16(cmd_data + cmd_off);
+    cmd_off += 2;
+    
+    fprintf(stderr, "DEBUG: EncryptDecrypt - in_data_size = %u\n", in_data_size);
+    fflush(stderr);
+    
+    if (cmd_off + in_data_size > command->commandSize) {
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_INSUFFICIENT;
+    }
+    uint8_t *in_data = cmd_data + cmd_off;
+    cmd_off += in_data_size;
+    
+    // Allocate output buffer
+    uint8_t *out_data = malloc(in_data_size + 16); // +16 for potential padding
+    if (!out_data) {
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_FAILURE;
+    }
+    
+    uint16_t out_data_size = 0;
+    
+    // Perform encryption/decryption using OpenSSL
+    EVP_CIPHER_CTX *ctx_cipher = EVP_CIPHER_CTX_new();
+    if (!ctx_cipher) {
+        free(out_data);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_FAILURE;
+    }
+    
+    // Determine cipher based on key size and mode
+    const EVP_CIPHER *cipher = NULL;
+    uint16_t key_bits = key_object->public_area.parameters.key_bits;
+    
+    if (mode == TPM_ALG_CFB) {
+        if (key_bits == 128) {
+            cipher = EVP_aes_128_cfb();
+        } else if (key_bits == 256) {
+            cipher = EVP_aes_256_cfb();
+        }
+    }
+    // Add more modes as needed (CBC, CTR, etc.)
+    
+    if (!cipher) {
+        fprintf(stderr, "ERROR: Unsupported cipher mode 0x%04X or key size %u\n", mode, key_bits);
+        fflush(stderr);
+        EVP_CIPHER_CTX_free(ctx_cipher);
+        free(out_data);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_FAILURE;
+    }
+    
+    // Get key material from sensitive area
+    uint8_t *key = key_object->sensitive.sensitive.buffer;
+    uint16_t key_len = key_object->sensitive.sensitive.size;
+    
+    fprintf(stderr, "DEBUG: EncryptDecrypt - using key of %u bytes\n", key_len);
+    fflush(stderr);
+    
+    // Initialize cipher
+    int ret;
+    if (decrypt) {
+        ret = EVP_DecryptInit_ex(ctx_cipher, cipher, NULL, key, iv_in);
+    } else {
+        ret = EVP_EncryptInit_ex(ctx_cipher, cipher, NULL, key, iv_in);
+    }
+    
+    if (!ret) {
+        fprintf(stderr, "ERROR: Failed to initialize cipher\n");
+        fflush(stderr);
+        EVP_CIPHER_CTX_free(ctx_cipher);
+        free(out_data);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_FAILURE;
+    }
+    
+    // Disable padding for CFB mode (stream cipher)
+    EVP_CIPHER_CTX_set_padding(ctx_cipher, 0);
+    
+    // Perform encryption/decryption
+    int out_len = 0;
+    if (decrypt) {
+        ret = EVP_DecryptUpdate(ctx_cipher, out_data, &out_len, in_data, in_data_size);
+    } else {
+        ret = EVP_EncryptUpdate(ctx_cipher, out_data, &out_len, in_data, in_data_size);
+    }
+    
+    if (!ret) {
+        fprintf(stderr, "ERROR: Cipher update failed\n");
+        fflush(stderr);
+        EVP_CIPHER_CTX_free(ctx_cipher);
+        free(out_data);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_FAILURE;
+    }
+    
+    out_data_size = out_len;
+    
+    int final_len = 0;
+    if (decrypt) {
+        ret = EVP_DecryptFinal_ex(ctx_cipher, out_data + out_len, &final_len);
+    } else {
+        ret = EVP_EncryptFinal_ex(ctx_cipher, out_data + out_len, &final_len);
+    }
+    
+    if (!ret) {
+        fprintf(stderr, "ERROR: Cipher final failed\n");
+        fflush(stderr);
+        EVP_CIPHER_CTX_free(ctx_cipher);
+        free(out_data);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_FAILURE;
+    }
+    
+    out_data_size += final_len;
+    EVP_CIPHER_CTX_free(ctx_cipher);
+    
+    fprintf(stderr, "DEBUG: EncryptDecrypt - output size = %u\n", out_data_size);
+    fflush(stderr);
+    
+    // Build response
+    // Response: [paramSize] + [outData] + [ivOut] + [auth area if sessions]
+    
+    uint16_t iv_out_size = iv_size; // IV for next operation (for chaining modes)
+    uint8_t *iv_out = iv_in; // In CFB mode, use last ciphertext block as next IV
+    
+    uint32_t param_area_size = 2 + out_data_size + 2 + iv_out_size;
+    
+    size_t auth_area_size = 0;
+    if (command->tag == TPM_ST_SESSIONS) {
+        auth_area_size = 2 + 32 + 1 + 2 + 32; // nonce + attr + hmac
+    }
+    
+    size_t payload_size = 4 + param_area_size + auth_area_size;
+    size_t response_size = TPM_RESPONSE_HEADER_SIZE + payload_size;
+    
+    uint8_t *response_buffer = malloc(response_size);
+    if (!response_buffer) {
+        free(out_data);
+        if (nonce_caller) free(nonce_caller);
+        return TPM_RC_FAILURE;
+    }
+    
+    uint8_t *base_response_buffer = response_buffer;
+    response_buffer += TPM_RESPONSE_HEADER_SIZE;
+    
+    size_t resp_off = 0;
+    
+    // Write parameter size
+    write_be32(response_buffer + resp_off, param_area_size);
+    resp_off += 4;
+    
+    // Write outData
+    write_be16(response_buffer + resp_off, out_data_size);
+    resp_off += 2;
+    memcpy(response_buffer + resp_off, out_data, out_data_size);
+    resp_off += out_data_size;
+    
+    // Write ivOut
+    write_be16(response_buffer + resp_off, iv_out_size);
+    resp_off += 2;
+    if (iv_out_size > 0) {
+        // For CFB, use last block of output as next IV
+        if (out_data_size >= iv_out_size) {
+            memcpy(response_buffer + resp_off, out_data + out_data_size - iv_out_size, iv_out_size);
+        } else {
+            memcpy(response_buffer + resp_off, iv_out, iv_out_size);
+        }
+    }
+    resp_off += iv_out_size;
+    
+    // Write auth area if sessions
+    if (command->tag == TPM_ST_SESSIONS) {
+        TPMS_AUTH_RESPONSE auth;
+        auth.nonce.size = SHA256_DIGEST_SIZE;
+        RAND_bytes(auth.nonce.buffer, 32);
+        auth.session_attributes = session_attr_req;
+        auth.hmac.size = SHA256_DIGEST_SIZE;
+        
+        // Calculate rpHash
+        uint8_t rp_hash[SHA256_DIGEST_SIZE];
+        uint8_t rp_code[4] = {0, 0, 0, 0}; // TPM_RC_SUCCESS
+        uint8_t cmd_code[4];
+        write_be32(cmd_code, command->commandCode);
+        
+        SHA256_CTX sha_ctx;
+        SHA256_Init(&sha_ctx);
+        SHA256_Update(&sha_ctx, rp_code, 4);
+        SHA256_Update(&sha_ctx, cmd_code, 4);
+        SHA256_Update(&sha_ctx, response_buffer + 4, param_area_size);
+        SHA256_Final(rp_hash, &sha_ctx);
+        
+        // Calculate HMAC
+        HMAC_CTX *hmac_ctx = HMAC_CTX_new();
+        HMAC_Init_ex(hmac_ctx, "", 0, EVP_sha256(), NULL);
+        HMAC_Update(hmac_ctx, rp_hash, SHA256_DIGEST_SIZE);
+        HMAC_Update(hmac_ctx, auth.nonce.buffer, SHA256_DIGEST_SIZE);
+        HMAC_Update(hmac_ctx, nonce_caller, nonce_caller_size);
+        HMAC_Update(hmac_ctx, &session_attr_req, 1);
+        unsigned int len = 0;
+        HMAC_Final(hmac_ctx, auth.hmac.buffer, &len);
+        HMAC_CTX_free(hmac_ctx);
+        
+        // Write session response
+        write_be16(response_buffer + resp_off, auth.nonce.size);
+        resp_off += 2;
+        memcpy(response_buffer + resp_off, auth.nonce.buffer, SHA256_DIGEST_SIZE);
+        resp_off += SHA256_DIGEST_SIZE;
+        
+        response_buffer[resp_off] = auth.session_attributes;
+        resp_off++;
+        
+        write_be16(response_buffer + resp_off, auth.hmac.size);
+        resp_off += 2;
+        memcpy(response_buffer + resp_off, auth.hmac.buffer, SHA256_DIGEST_SIZE);
+        resp_off += SHA256_DIGEST_SIZE;
+    }
+    
+    // Write header
+    uint8_t *hdr = base_response_buffer;
+    write_be16(hdr, command->tag);
+    hdr += 2;
+    write_be32(hdr, response_size);
+    hdr += 4;
+    write_be32(hdr, TPM_RC_SUCCESS);
+    hdr += 4;
+    
+    *resp_buf = base_response_buffer;
+    *resp_len = response_size;
+    
+    free(out_data);
+    if (nonce_caller) free(nonce_caller);
+    
+    fprintf(stderr, "DEBUG: EncryptDecrypt - response created successfully, size = %zu\n", response_size);
+    fflush(stderr);
+    
+    return TPM_RC_SUCCESS;
+}
+
+TPM_RC tpm_cc_readpublic(command *command, uint8_t **resp_buf, size_t *resp_len) {
+    size_t cmd_off = 0;
+    uint8_t *cmd_data = command->commandData;
+    
+    cmd_off += TPM_HEADER_SIZE;
+    
+    TPM_HANDLE object_handle = command->handles[0];
+    
+    fprintf(stderr, "DEBUG: ReadPublic - object_handle = 0x%08X\n", object_handle);
+    fflush(stderr);
+    
+    // Find the object
+    OBJECT *obj = NULL;
+    if (object_handle >= TPM_HANDLE_INIT && object_handle < TPM_HANDLE_INIT + 256) {
+        size_t idx = object_handle - TPM_HANDLE_INIT;
+        if (idx < 256 && objects[idx].occupied) {
+            obj = &objects[idx];
+        }
+    }
+    
+    if (!obj) {
+        fprintf(stderr, "ERROR: Object handle 0x%08X not found\n", object_handle);
+        fflush(stderr);
+        return TPM_RC_FAILURE;
+    }
+    
+    // Marshal TPMT_PUBLIC
+    uint8_t pub_marshal[512];
+    size_t pub_marshal_size = 0;
+    
+    write_be16(pub_marshal + pub_marshal_size, obj->public_area.type);
+    pub_marshal_size += 2;
+    write_be16(pub_marshal + pub_marshal_size, obj->public_area.name_algo);
+    pub_marshal_size += 2;
+    write_be32(pub_marshal + pub_marshal_size, obj->public_area.object_attr);
+    pub_marshal_size += 4;
+    write_be16(pub_marshal + pub_marshal_size, obj->public_area.auth_policy.size);
+    pub_marshal_size += 2;
+    memcpy(pub_marshal + pub_marshal_size, obj->public_area.auth_policy.buffer, 
+           obj->public_area.auth_policy.size);
+    pub_marshal_size += obj->public_area.auth_policy.size;
+    write_be16(pub_marshal + pub_marshal_size, obj->public_area.parameters.algorithm);
+    pub_marshal_size += 2;
+    write_be16(pub_marshal + pub_marshal_size, obj->public_area.parameters.key_bits);
+    pub_marshal_size += 2;
+    write_be16(pub_marshal + pub_marshal_size, obj->public_area.parameters.mode);
+    pub_marshal_size += 2;
+    write_be16(pub_marshal + pub_marshal_size, obj->public_area.unique.size);
+    pub_marshal_size += 2;
+    memcpy(pub_marshal + pub_marshal_size, obj->public_area.unique.buffer, 
+           obj->public_area.unique.size);
+    pub_marshal_size += obj->public_area.unique.size;
+    
+    fprintf(stderr, "DEBUG: ReadPublic - TPMT_PUBLIC marshaled size = %zu\n", pub_marshal_size);
+    fflush(stderr);
+    
+    // Calculate name
+    uint8_t name_buffer[SHA256_DIGEST_SIZE + 2];
+    name_buffer[0] = (obj->public_area.name_algo >> 8) & 0xFF;
+    name_buffer[1] = obj->public_area.name_algo & 0xFF;
+    
+    SHA256_CTX sha_ctx;
+    SHA256_Init(&sha_ctx);
+    SHA256_Update(&sha_ctx, pub_marshal, pub_marshal_size);
+    SHA256_Final(name_buffer + 2, &sha_ctx);
+    
+    uint16_t name_size = SHA256_DIGEST_SIZE + 2;
+    uint16_t qualified_name_size = name_size;
+    
+    // CRITICAL: ReadPublic response has NO parameterSize field!
+    // Response structure: header + TPM2B_PUBLIC + TPM2B_NAME + TPM2B_NAME
+    size_t payload_size = (2 + pub_marshal_size) + (2 + name_size) + (2 + qualified_name_size);
+    size_t response_size = TPM_RESPONSE_HEADER_SIZE + payload_size;
+    
+    fprintf(stderr, "DEBUG: ReadPublic - payload_size=%zu, total response=%zu\n", 
+            payload_size, response_size);
+    fflush(stderr);
+    
+    uint8_t *response_buffer = malloc(response_size);
+    if (!response_buffer) {
+        return TPM_RC_FAILURE;
+    }
+    
+    uint8_t *base_response_buffer = response_buffer;
+    
+    // Write header
+    write_be16(response_buffer, command->tag);
+    write_be32(response_buffer + 2, response_size);
+    write_be32(response_buffer + 6, TPM_RC_SUCCESS);
+    
+    size_t resp_off = TPM_RESPONSE_HEADER_SIZE;
+    
+    // NO parameterSize field for ReadPublic!
+    
+    // Write TPM2B_PUBLIC
+    write_be16(response_buffer + resp_off, pub_marshal_size);
+    resp_off += 2;
+    memcpy(response_buffer + resp_off, pub_marshal, pub_marshal_size);
+    resp_off += pub_marshal_size;
+    
+    // Write TPM2B_NAME (name)
+    write_be16(response_buffer + resp_off, name_size);
+    resp_off += 2;
+    memcpy(response_buffer + resp_off, name_buffer, name_size);
+    resp_off += name_size;
+    
+    // Write TPM2B_NAME (qualifiedName)
+    write_be16(response_buffer + resp_off, qualified_name_size);
+    resp_off += 2;
+    memcpy(response_buffer + resp_off, name_buffer, qualified_name_size);
+    resp_off += qualified_name_size;
+    
+    fprintf(stderr, "DEBUG: ReadPublic - Final response bytes:\n");
+    for (size_t i = 0; i < response_size && i < 128; i++) {
+        fprintf(stderr, "%02X ", base_response_buffer[i]);
+        if ((i + 1) % 16 == 0) fprintf(stderr, "\n");
+    }
+    fprintf(stderr, "\n");
+    fflush(stderr);
+    
+    *resp_buf = base_response_buffer;
+    *resp_len = response_size;
+    
+    fprintf(stderr, "DEBUG: ReadPublic - response size=%zu\n", response_size);
+    fflush(stderr);
+    
+    return TPM_RC_SUCCESS;
+}
+
+// --- Context Load ---
+TPM_RC tpm_cc_contextload(command *command, uint8_t **resp_buf, size_t *resp_len) {
+    // Input: TPMS_CONTEXT
+    // Parse: sequence(8) + savedHandle(4) + hierarchy(4) + blobSize(2) + blob(N)
+    
+    uint8_t *data = command->commandData + TPM_HEADER_SIZE;
+    
+    // Skip sequence(8)
+    data += 8;
+    
+    // savedHandle(4) (Unused for logic, but good for debug)
+    // TPM_HANDLE old_handle = read_be32(data); 
+    data += 4;
+    
+    // hierarchy(4)
+    TPM_HANDLE hierarchy = read_be32(data);
+    data += 4;
+    
+    // blobSize(2)
+    uint16_t blob_size = read_be16(data);
+    data += 2;
+    
+    if (blob_size != sizeof(OBJECT)) {
+        return TPM_RC_SIZE; // Validation failed
+    }
+
+    // 1. Allocate a NEW slot for this loaded object
+    TPM_HANDLE new_handle;
+    OBJECT *new_obj = allocate_object(&new_handle);
+    if (!new_obj) return TPM_RC_FAILURE;
+
+    // 2. Restore data
+    memcpy(new_obj, data, blob_size);
+    
+    // Update the handle inside the object to match the new slot
+    // (Optional, depends on how your logic uses it, but good practice)
+    new_obj->occupied = 1;
+    new_obj->hierarchy = hierarchy; 
+    
+    // 3. Construct Response
+    // Output: Handle(4)
+    uint32_t body_len = 4;
+    uint8_t *buffer = calloc(1, TPM_RESPONSE_HEADER_SIZE + body_len + 32);
+    if (!buffer) return TPM_RC_FAILURE;
+    
+    write_be32(buffer + TPM_RESPONSE_HEADER_SIZE, new_handle);
+
+    size_t total_len = tpm_finalize_response(command, buffer, body_len);
+
+    *resp_buf = buffer;
+    *resp_len = total_len;
+    
+    fprintf(stderr, "DEBUG: ContextLoad restored object to handle 0x%08X\n", new_handle);
+    return TPM_RC_SUCCESS;
+}
+
+TPM_RC tpm_cc_pcr_read(command *command, uint8_t **resp_buf, size_t *resp_len) {
+    uint32_t body_len = 4 + 4 + 4;
+    uint8_t *buffer = calloc(1, TPM_RESPONSE_HEADER_SIZE + body_len + 32);
+    if (!buffer) return TPM_RC_FAILURE;
+    
+    uint8_t *ptr = buffer + TPM_RESPONSE_HEADER_SIZE;
+
+    // Body
+    write_be32(ptr, 0); ptr += 4; // pcrUpdateCounter
+    write_be32(ptr, 0); ptr += 4; // pcrSelectionOut.count (0)
+    write_be32(ptr, 0); ptr += 4; // pcrValues.count (0)
+
+    size_t total_len = tpm_finalize_response(command, buffer, body_len);
+
+    *resp_buf = buffer;
+    *resp_len = total_len;
+
+    return TPM_RC_SUCCESS;
+}
+
+TPM_RC tpm_cc_policyrestart(command *command, uint8_t **resp_buf, size_t *resp_len) {
+    uint8_t *buffer = calloc(1, TPM_RESPONSE_HEADER_SIZE + 32);
+    if (!buffer) return TPM_RC_FAILURE;
+
+    size_t total_len = tpm_finalize_response(command, buffer, 0);
+
+    *resp_buf = buffer;
+    *resp_len = total_len;
+
+    return TPM_RC_SUCCESS;
+}
+
+TPM_RC tpm_cc_shutdown(command *command, uint8_t **resp_buf, size_t *resp_len) {
+    command->tag = TPM_ST_NO_SESSIONS;
+
+    size_t response_size = TPM_RESPONSE_HEADER_SIZE;
+    uint8_t *buffer = calloc(1, response_size);
+    
+    write_be16(buffer, TPM_ST_NO_SESSIONS);
+    write_be32(buffer + 2, response_size);
+    write_be32(buffer + 6, TPM_RC_SUCCESS);
+
+    *resp_buf = buffer;
+    *resp_len = response_size;
+    return TPM_RC_SUCCESS;
 }

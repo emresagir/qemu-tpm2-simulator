@@ -11,8 +11,8 @@ At the moment this is the list of implemented `tpm2-tools` commands:
 - [x] tpm2_getcapability
 - [x] tpm2_getrandom
 - [x] tpm2_createprimary
-- [ ] tpm2_create
-- [ ] tpm2_load
+- [x] tpm2_create
+- [x] tpm2_load
 - [ ] tpm2_encryptdecrypt
 
 ## 🪢 Project structure
@@ -62,6 +62,7 @@ Now that the VM is ready, it is necessary to build the custom QEMU project to us
 cd qemu
 mkdir build
 cd build
+../configure --target-list=x86_64-softmmu --enable-slirp
 make -j$(nproc)
 ```
 
@@ -103,7 +104,7 @@ sudo apt install tpm2-tools
 Generate a primary key in the TPM:
 
 ```bash
-tpm2_createprimary -C o -g sha256 -G rsa -c primary.ctx
+sudo tpm2_createprimary -C o -g sha256 -G aes -c primary.ctx
 ```
 
 #### Step 2: Generate AES Key
@@ -111,7 +112,7 @@ tpm2_createprimary -C o -g sha256 -G rsa -c primary.ctx
 Create an AES key within the TPM:
 
 ```bash
-tpm2_create -C primary.ctx -G aes -u aes.pub -r aes.priv
+sudo tpm2_create -C primary.ctx -G aes -u aes.pub -r aes.priv
 ```
 
 #### Step 3: Load the AES Key
@@ -119,7 +120,7 @@ tpm2_create -C primary.ctx -G aes -u aes.pub -r aes.priv
 Load the generated AES key into the TPM:
 
 ```bash
-tpm2_load -C primary.ctx -u aes.pub -r aes.priv -c aes.ctx
+sudo tpm2_load -C primary.ctx -u aes.pub -r aes.priv -c aes.ctx
 ```
 
 #### Step 4: Create a Plaintext File
@@ -135,7 +136,7 @@ echo "Your secret message here" > plaintext.txt
 Use the TPM to encrypt your plaintext:
 
 ```bash
-tpm2_encryptdecrypt -c aes.ctx plaintext.txt -o encrypted_data.bin
+sudo tpm2_encryptdecrypt -c aes.ctx plaintext.txt -o encrypted_data.bin
 ```
 
 #### Step 6: Decrypt the File
@@ -143,7 +144,7 @@ tpm2_encryptdecrypt -c aes.ctx plaintext.txt -o encrypted_data.bin
 Verify encryption by decrypting the file:
 
 ```bash
-tpm2_encryptdecrypt -d -c aes.ctx encrypted_data.bin -o decrypted_data.txt
+sudo tpm2_encryptdecrypt -d -c aes.ctx encrypted_data.bin -o decrypted_data.txt
 ```
 
 ### Test modules
