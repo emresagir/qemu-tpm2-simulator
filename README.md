@@ -13,7 +13,7 @@ At the moment this is the list of implemented `tpm2-tools` commands:
 - [x] tpm2_createprimary
 - [x] tpm2_create
 - [x] tpm2_load
-- [ ] tpm2_encryptdecrypt
+- [x] tpm2_encryptdecrypt
 
 ## 🪢 Project structure
 

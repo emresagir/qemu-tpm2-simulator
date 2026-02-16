@@ -64,6 +64,7 @@ implementation, command calls and responses to the user.
  ┃    ┗ 📂tpm - **Implementation of custom TPM device**
  ┃       ┗ 📂sim-core -
  ┃          ┗ 📂test - Testing scripts for the TPM simulator
+ ┃          ┗ 📄tpm_sim_core.c - Initial handler and route the request to the proper function.
  ┃          ┗ 📄tpm_commands.c - Logic and implementation of the command
  ┃          ┗ 📄tpm_commands.h - Definitions and routing of the TPM Commands
  ┃          ┗ 📄tpm_definitions.h - Static definitions of the TPM commands and location in memory
@@ -99,14 +100,20 @@ At the moment this is the list of implemented `tpm2-tools` commands:
 - [x] tpm2_getcapability
 - [x] tpm2_getrandom
 - [x] tpm2_createprimary
-- [ ] tpm2_create
-- [ ] tpm2_load
-- [ ] tpm2_encryptdecrypt
+- [x] tpm2_create
+- [x] tpm2_load
+- [x] tpm2_encryptdecrypt
+
+And additional back-end functions that are required for the above commands to work:
+
 - [x] tpm2_startauthsession
 - [x] tpm2_startup
 - [x] tpm2_shutdown
 - [x] tpm2_flushcontext
-- [x] tpm2_startauthsession
+- [x] tpm2_pcr_read
+- [x] tpm2_PolicyRestart
+- [x] tmp2_ContextLoad
+- [x] tpm2_ContextSave
 
 References
 =================
